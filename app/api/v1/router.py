@@ -1,0 +1,508 @@
+from datetime import date
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi.responses import Response
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_db
+from app.core.config import settings
+from app.models import User, Pet, Service, BlockedSlot, Reservation
+from app.core.deps import get_current_user, require_role
+from app.schemas.auth import (
+    Role, CenterType, RegisterIn, LoginIn, RefreshIn, ChangePasswordIn, ProfilePatch,
+    UserOut, TokenOut, RefreshOut,
+)
+from app.schemas.center import (
+    CenterCreate, CenterPatch, CenterOut, PublicCenterDetail, WorkingHoursReplace,
+    ServiceCreate, ServicePatch, ServiceOut, AdminServiceList, ServiceList,
+    BlockedSlotCreate, BlockedSlotOut, AvailabilityOut, CenterPage,
+    CenterCitiesOut, WorkingHoursOut, BlockedSlotList, StatusOut, DocumentOut,
+)
+from app.schemas.pet import PetCreate, PetPatch, PetOut, PetList
+from app.schemas.reservation import (
+    ReservationCreate, ReservationOut, ReservationPage, ReservationCancel, ReservationStatus,
+    CancelOut, VerifyPaymentIn, VerifyPaymentOut, PayOut,
+)
+from app.schemas.admin import RejectCenterIn, AdminCenterPage, AdminUserPage, ToggleActiveOut
+from app.schemas.notification import NotificationPage, UnreadCount
+from app.services import auth as auth_service
+from app.services import pets as pet_service
+from app.services import centers as center_service
+from app.services import center_admin as center_admin_service
+from app.services import admin as admin_service
+from app.services import notifications as notification_service
+from app.services.reservations import (
+    create_reservation, make_payment_link,
+    verify_payment, cancel_reservation, list_user_reservations,
+    get_user_reservation,
+)
+
+router = APIRouter()
+
+
+# AUTH
+@router.post("/auth/register", response_model=UserOut, status_code=201)
+async def register(data: RegisterIn, db: AsyncSession = Depends(get_db)) -> User:
+    return await auth_service.register(db, data)
+
+
+@router.post("/auth/login", response_model=TokenOut)
+async def login(data: LoginIn, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+    access, refresh, user = await auth_service.login(db, data.identifier, data.password)
+    return {
+        "access_token": access,
+        "refresh_token": refresh,
+        "token_type": "bearer",
+        "user": user,
+    }
+
+
+@router.post("/auth/refresh", response_model=RefreshOut)
+async def refresh(data: RefreshIn, db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    return {
+        "access_token": await auth_service.refresh(db, data.refresh_token),
+        "token_type": "bearer",
+    }
+
+
+@router.post("/auth/logout", status_code=204)
+async def logout(user: User = Depends(get_current_user)) -> Response:
+    return Response(status_code=204)
+
+
+@router.get("/auth/me", response_model=UserOut)
+async def me(user: User = Depends(get_current_user)) -> User:
+    return user
+
+
+@router.patch("/auth/me", response_model=UserOut)
+async def patch_me(
+    data: ProfilePatch,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> User:
+    return await auth_service.patch_profile(db, user, data)
+
+
+@router.post("/auth/change-password", status_code=204)
+async def change_password(
+    data: ChangePasswordIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    await auth_service.change_password(user, data.old_password, data.new_password, db)
+    return Response(status_code=204)
+
+
+# PUBLIC CENTERS
+@router.get("/centers", response_model=CenterPage)
+async def list_centers(
+    type: CenterType | None = None,
+    city: str | None = None,
+    open_now: bool | None = None,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=12, ge=1),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    return await center_service.list_centers(db, type, city, open_now, page, limit)
+
+
+@router.get("/centers/cities", response_model=CenterCitiesOut)
+async def center_cities(db: AsyncSession = Depends(get_db)) -> dict[str, list[str]]:
+    return await center_service.list_center_cities(db)
+
+
+@router.get("/centers/{center_id}", response_model=PublicCenterDetail)
+async def center_detail(
+    center_id: int, db: AsyncSession = Depends(get_db)
+) -> dict[str, object]:
+    return await center_service.get_public_center(db, center_id)
+
+
+@router.get("/centers/{center_id}/services", response_model=ServiceList)
+async def center_services(
+    center_id: int, db: AsyncSession = Depends(get_db)
+) -> dict[str, object]:
+    return {"items": await center_service.list_public_services(db, center_id)}
+
+
+@router.get("/centers/{center_id}/availability", response_model=AvailabilityOut)
+async def center_availability(
+    center_id: int,
+    service_id: int,
+    date_value: date = Query(alias="date"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    return await center_service.get_center_availability(
+        db, center_id, service_id, date_value
+    )
+
+
+# PETS
+@router.get("/pets", response_model=PetList)
+async def list_pets(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> dict[str, object]:
+    return {"items": await pet_service.list_pets(db, user)}
+
+
+@router.post("/pets", response_model=PetOut, status_code=201)
+async def add_pet(
+    data: PetCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> Pet:
+    return await pet_service.create_pet(db, user, data)
+
+
+@router.get("/pets/{pet_id}", response_model=PetOut)
+async def get_pet(
+    pet_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> Pet:
+    return await pet_service.get_owned_pet(db, user, pet_id)
+
+
+@router.patch("/pets/{pet_id}", response_model=PetOut)
+async def patch_pet(
+    pet_id: int,
+    data: PetPatch,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> Pet:
+    return await pet_service.update_pet(db, user, pet_id, data)
+
+
+@router.delete("/pets/{pet_id}", status_code=204)
+async def delete_pet(
+    pet_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> Response:
+    await pet_service.delete_pet(db, user, pet_id)
+    return Response(status_code=204)
+
+
+# RESERVATIONS
+@router.post("/reservations", response_model=ReservationOut, status_code=201)
+async def reserve(
+    data: ReservationCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> Reservation:
+    return await create_reservation(db, user, data)
+
+
+@router.get("/reservations", response_model=ReservationPage)
+async def list_reservations(
+    status_filter: ReservationStatus | None = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=12, ge=1),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> dict[str, object]:
+    return await list_user_reservations(db, user, status_filter, page, limit)
+
+
+@router.get("/reservations/{reservation_id}", response_model=ReservationOut)
+async def get_reservation(
+    reservation_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> Reservation:
+    return await get_user_reservation(db, user, reservation_id)
+
+
+@router.post("/reservations/{reservation_id}/pay", response_model=PayOut)
+async def pay(
+    reservation_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> dict[str, str]:
+    return {
+        "payment_url": await make_payment_link(db, user, reservation_id)
+    }
+
+
+@router.post(
+    "/reservations/{reservation_id}/verify-payment",
+    response_model=VerifyPaymentOut,
+)
+async def verify(
+    reservation_id: int,
+    data: VerifyPaymentIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> dict[str, object]:
+    state, reservation = await verify_payment(
+        db, user, reservation_id, data.gateway_token, data.success
+    )
+    return {"status": state, "reservation": reservation}
+
+
+@router.post("/reservations/{reservation_id}/cancel", response_model=CancelOut)
+async def cancel(
+    reservation_id: int,
+    data: ReservationCancel,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> dict[str, object]:
+    refund, percentage = await cancel_reservation(
+        db, user, reservation_id, data.reason
+    )
+    return {
+        "status": "cancelled",
+        "refund_amount": refund,
+        "refund_percentage": percentage,
+    }
+
+
+# CENTER ADMIN
+@router.get("/center-admin/center", response_model=CenterOut)
+async def my_center(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    center = await center_service.get_owned_center(db, user)
+    return center_service.center_out(center)
+
+
+@router.post("/center-admin/center", response_model=CenterOut, status_code=201)
+async def create_center(
+    data: CenterCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    center = await center_service.create_owned_center(db, user, data)
+    return center_service.center_out(center)
+
+
+@router.patch("/center-admin/center", response_model=CenterOut)
+async def patch_center(
+    data: CenterPatch,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    center = await center_service.update_owned_center(db, user, data)
+    return center_service.center_out(center)
+
+
+@router.post("/center-admin/center/submit", response_model=StatusOut)
+async def submit_center(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, str]:
+    return await center_service.submit_owned_center(db, user)
+
+
+@router.post("/center-admin/center/documents", response_model=DocumentOut, status_code=201)
+async def upload_document(
+    file: UploadFile = File(...),
+    doc_type: str = Form(..., min_length=1, max_length=100),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    content = await file.read(settings.MAX_UPLOAD_SIZE + 1)
+    return await center_admin_service.upload_center_document(
+        db, user, file.filename, file.content_type, doc_type, content
+    )
+
+
+@router.get("/center-admin/working-hours", response_model=WorkingHoursOut)
+async def get_working_hours(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    return await center_admin_service.list_working_hours(db, user)
+
+
+@router.put("/center-admin/working-hours", response_model=WorkingHoursOut)
+async def put_working_hours(
+    data: WorkingHoursReplace,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    return await center_admin_service.replace_working_hours(db, user, data)
+
+
+@router.get("/center-admin/services", response_model=AdminServiceList)
+async def admin_services(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    return await center_admin_service.list_center_services(db, user)
+
+
+@router.post("/center-admin/services", response_model=ServiceOut, status_code=201)
+async def add_service(
+    data: ServiceCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> Service:
+    return await center_admin_service.create_center_service(db, user, data)
+
+
+@router.patch("/center-admin/services/{service_id}", response_model=ServiceOut)
+async def edit_service(
+    service_id: int,
+    data: ServicePatch,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> Service:
+    return await center_admin_service.update_center_service(
+        db, user, service_id, data
+    )
+
+
+@router.delete("/center-admin/services/{service_id}", status_code=204)
+async def remove_service(
+    service_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> Response:
+    await center_admin_service.deactivate_center_service(db, user, service_id)
+    return Response(status_code=204)
+
+
+@router.get("/center-admin/blocked-slots", response_model=BlockedSlotList)
+async def get_blocked_slots(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    return await center_admin_service.list_blocked_slots(db, user)
+
+
+@router.post(
+    "/center-admin/blocked-slots",
+    response_model=BlockedSlotOut,
+    status_code=201,
+)
+async def add_blocked_slot(
+    data: BlockedSlotCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> BlockedSlot:
+    return await center_admin_service.create_blocked_slot(db, user, data)
+
+
+@router.delete("/center-admin/blocked-slots/{blocked_id}", status_code=204)
+async def delete_blocked_slot(
+    blocked_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> Response:
+    await center_admin_service.delete_blocked_slot(db, user, blocked_id)
+    return Response(status_code=204)
+
+
+@router.get("/center-admin/reservations", response_model=ReservationPage)
+async def center_reservations(
+    status_filter: ReservationStatus | None = Query(default=None, alias="status"),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=12, ge=1),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    return await center_admin_service.list_center_reservations(
+        db, user, status_filter, date_from, date_to, page, limit
+    )
+
+
+# SYSTEM ADMIN
+@router.get("/admin/centers/pending", response_model=AdminCenterPage)
+async def pending_centers(
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=12, ge=1),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("system_admin")),
+) -> dict[str, object]:
+    return await admin_service.list_pending_centers(db, page, limit)
+
+
+@router.get("/admin/centers/{center_id}", response_model=CenterOut)
+async def admin_center_detail(
+    center_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("system_admin")),
+) -> dict[str, object]:
+    return await admin_service.get_admin_center(db, center_id)
+
+
+@router.post("/admin/centers/{center_id}/approve", response_model=StatusOut)
+async def approve_center(
+    center_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("system_admin")),
+) -> dict[str, str]:
+    return await admin_service.approve_center(db, center_id)
+
+
+@router.post("/admin/centers/{center_id}/reject", response_model=StatusOut)
+async def reject_center(
+    center_id: int,
+    data: RejectCenterIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("system_admin")),
+) -> dict[str, str]:
+    return await admin_service.reject_center(db, center_id, data)
+
+
+@router.get("/admin/users", response_model=AdminUserPage)
+async def admin_users(
+    role: Role | None = None,
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=12, ge=1),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("system_admin")),
+) -> dict[str, object]:
+    return await admin_service.list_users(db, role, page, limit)
+
+
+@router.patch("/admin/users/{user_id}/toggle-active", response_model=ToggleActiveOut)
+async def toggle_user(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("system_admin")),
+) -> dict[str, bool]:
+    return await admin_service.toggle_user_active(db, user_id)
+
+
+# NOTIFICATIONS
+@router.get("/notifications", response_model=NotificationPage)
+async def list_notifications(
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=12, ge=1),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    return await notification_service.list_notifications(db, user, page, limit)
+
+
+@router.post("/notifications/{notification_id}/read", status_code=204)
+async def read_notification(
+    notification_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    await notification_service.mark_notification_read(db, user, notification_id)
+    return Response(status_code=204)
+
+
+@router.post("/notifications/read-all", status_code=204)
+async def read_all_notifications(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    await notification_service.mark_all_notifications_read(db, user)
+    return Response(status_code=204)
+
+
+@router.get("/notifications/unread-count", response_model=UnreadCount)
+async def unread_count(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, int]:
+    return await notification_service.get_unread_count(db, user)

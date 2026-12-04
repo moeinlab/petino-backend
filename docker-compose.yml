@@ -1,0 +1,20 @@
+services:
+  db:
+    image: postgres:16
+    container_name: petino-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: petino
+      POSTGRES_PASSWORD: petino_pass
+      POSTGRES_DB: petino
+    ports:
+      - "5432:5432"
+    volumes:
+      - petino_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U petino -d petino"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+volumes:
+  petino_pgdata:

@@ -1,0 +1,135 @@
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_password,
+    verify_password,
+)
+from app.models import User
+from app.schemas.auth import ProfilePatch, RegisterIn
+from app.utils.errors import fail
+
+
+async def register(db: AsyncSession, data: RegisterIn) -> User:
+    """Create a user after checking username and email uniqueness."""
+    existing_username = (await db.execute(
+        select(User).where(User.username == data.username)
+    )).scalar_one_or_none()
+    if existing_username is not None:
+        fail(409, "USERNAME_TAKEN")
+
+    existing_email = (await db.execute(
+        select(User).where(User.email == str(data.email))
+    )).scalar_one_or_none()
+    if existing_email is not None:
+        fail(409, "EMAIL_TAKEN")
+
+    user = User(
+        full_name=data.full_name,
+        username=data.username,
+        email=str(data.email),
+        password_hash=hash_password(data.password),
+        role=data.role,
+        center_type=data.center_type,
+    )
+    db.add(user)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        duplicate_username = (await db.execute(
+            select(User).where(User.username == data.username)
+        )).scalar_one_or_none()
+        if duplicate_username is not None:
+            fail(409, "USERNAME_TAKEN")
+        duplicate_email = (await db.execute(
+            select(User).where(User.email == str(data.email))
+        )).scalar_one_or_none()
+        if duplicate_email is not None:
+            fail(409, "EMAIL_TAKEN")
+        raise
+    await db.refresh(user)
+    return user
+
+
+async def login(
+    db: AsyncSession, identifier: str, password: str
+) -> tuple[str, str, User]:
+    """Authenticate with username or email and issue access/refresh tokens."""
+    user = (await db.execute(
+        select(User).where(
+            or_(User.username == identifier, User.email == identifier)
+        )
+    )).scalar_one_or_none()
+    if (
+        user is None
+        or not user.is_active
+        or not verify_password(password, user.password_hash)
+    ):
+        fail(401, "INVALID_CREDENTIALS")
+    return (
+        create_access_token(user.id, user.role, user.center_type),
+        create_refresh_token(user.id),
+        user,
+    )
+
+
+async def refresh(db: AsyncSession, token: str) -> str:
+    """Validate a refresh token and issue a new access token."""
+    try:
+        payload = decode_token(token)
+        if payload.get("type") != "refresh":
+            raise ValueError("wrong token type")
+        user_id = int(str(payload.get("sub")))
+    except (ValueError, TypeError):
+        fail(401, "INVALID_REFRESH_TOKEN")
+
+    user = await db.get(User, user_id)
+    if user is None or not user.is_active:
+        fail(401, "INVALID_REFRESH_TOKEN")
+    return create_access_token(user.id, user.role, user.center_type)
+
+
+async def patch_profile(
+    db: AsyncSession, user: User, data: ProfilePatch
+) -> User:
+    """Update a user's public profile fields."""
+    values = data.model_dump(exclude_unset=True)
+    if "email" in values and values["email"] is not None:
+        email = str(values["email"])
+        existing = (await db.execute(
+            select(User).where(User.email == email, User.id != user.id)
+        )).scalar_one_or_none()
+        if existing is not None:
+            fail(409, "EMAIL_TAKEN")
+        values["email"] = email
+
+    for key, value in values.items():
+        setattr(user, key, value)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if "email" in values:
+            duplicate_email = (await db.execute(
+                select(User).where(User.email == values["email"], User.id != user.id)
+            )).scalar_one_or_none()
+            if duplicate_email is not None:
+                fail(409, "EMAIL_TAKEN")
+        raise
+    await db.refresh(user)
+    return user
+
+
+async def change_password(
+    user: User, old_password: str, new_password: str, db: AsyncSession
+) -> None:
+    """Change a user's password after verifying the current password."""
+    if not verify_password(old_password, user.password_hash):
+        fail(401, "WRONG_OLD_PASSWORD")
+    user.password_hash = hash_password(new_password)
+    await db.commit()

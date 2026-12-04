@@ -1,0 +1,1 @@
+PETINO Phase 1 demo data can be created with `python -m scripts.seed`.
