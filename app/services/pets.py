@@ -9,7 +9,7 @@ from app.utils.errors import fail
 async def list_pets(db: AsyncSession, user: User) -> list[Pet]:
     """Return all pets owned by the current user."""
     result = await db.execute(
-        select(Pet).where(Pet.owner_id == user.id).order_by(Pet.id)
+        select(Pet).where(Pet.owner_id == user.id, Pet.is_deleted.is_(False)).order_by(Pet.id)
     )
     return list(result.scalars().all())
 
@@ -46,12 +46,13 @@ async def update_pet(db: AsyncSession, user: User, pet_id: int, data: PetPatch) 
 async def delete_pet(db: AsyncSession, user: User, pet_id: int) -> None:
     """Delete a pet after enforcing ownership."""
     pet = await get_owned_pet(db, user, pet_id)
-    linked_reservation = (await db.execute(
-        select(Reservation.id)
-        .where(Reservation.pet_id == pet.id)
-        .limit(1)
+    active_reservation = (await db.execute(
+        select(Reservation.id).where(
+            Reservation.pet_id == pet.id,
+            Reservation.status.in_(("pending_payment", "confirmed")),
+        ).limit(1)
     )).scalar_one_or_none()
-    if linked_reservation is not None:
-        fail(409, "INVALID_STATUS")
-    await db.delete(pet)
+    if active_reservation is not None:
+        fail(409, "PET_HAS_ACTIVE_RESERVATION")
+    pet.is_deleted = True
     await db.commit()

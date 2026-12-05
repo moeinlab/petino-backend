@@ -74,7 +74,7 @@ async def create_reservation(
     """Atomically hold an available service slot and notify the owner."""
     async with db.begin():
         pet = await db.get(Pet, data.pet_id)
-        if pet is None or pet.owner_id != user.id:
+        if pet is None or pet.owner_id != user.id or pet.is_deleted:
             fail(400, "PET_NOT_OWNED")
 
         # Serialize slot allocation and service edits using the same service-row lock.
@@ -92,7 +92,7 @@ async def create_reservation(
         )
         center = center_result.scalar_one_or_none()
         if center is None or center.status != "approved":
-            fail(400, "CENTER_NOT_APPROVED")
+            fail(409, "CENTER_SUSPENDED" if center is not None and center.status == "suspended" else "CENTER_NOT_APPROVED")
 
         start = data.slot_start.replace(tzinfo=None)
         now = now_local_naive()

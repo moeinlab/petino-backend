@@ -164,6 +164,12 @@ async def deactivate_center_service(
     service = service_result.scalar_one_or_none()
     if service is None or service.center_id != center.id:
         fail(404, "SERVICE_NOT_FOUND")
+    active = (await db.execute(select(Reservation.id).where(
+        Reservation.service_id == service.id,
+        Reservation.status.in_(("pending_payment", "confirmed")),
+    ).limit(1))).scalar_one_or_none()
+    if active is not None:
+        fail(409, "SERVICE_HAS_ACTIVE_RESERVATION")
     service.is_active = False
     await db.commit()
 
@@ -228,6 +234,8 @@ async def list_center_reservations(
     limit: int,
 ) -> dict[str, object]:
     """Return the current center's filtered, paginated reservations."""
+    if date_from and date_to and date_from > date_to:
+        fail(400, "BAD_REQUEST")
     center = await get_owned_center(db, user)
     stmt = select(Reservation).where(Reservation.center_id == center.id)
     if status_filter:
@@ -247,17 +255,59 @@ async def list_center_reservations(
     )).scalar_one())
     result = await db.execute(
         stmt.options(
-            selectinload(Reservation.center),
             selectinload(Reservation.service),
             selectinload(Reservation.pet),
+            selectinload(Reservation.user),
         )
         .order_by(Reservation.slot_start.desc())
         .offset((page - 1) * limit)
         .limit(limit)
     )
     return {
-        "items": list(result.scalars().all()),
+        "items": [_center_admin_reservation_dict(row) for row in result.scalars().all()],
         "total": total,
         "page": page,
         "limit": limit,
     }
+
+
+def _center_admin_reservation_dict(row: Reservation) -> dict[str, object]:
+    pet = row.pet
+    owner = row.user
+    return {
+        "id": row.id,
+        "status": row.status,
+        "slot_start": row.slot_start,
+        "slot_end": row.slot_end,
+        "total_price": row.total_price,
+        "prepayment_amount": row.prepayment_amount,
+        "paid_amount": row.paid_amount,
+        "created_at": row.created_at,
+        "service": {"id": row.service.id, "name": row.service.name,
+                    "price": row.service.price},
+        "pet": {
+            "id": pet.id, "name": pet.name, "species": pet.species,
+            "breed": pet.breed, "birth_date": pet.birth_date,
+            "gender": pet.gender, "weight_kg": pet.weight_kg, "notes": pet.notes,
+        },
+        "owner": {"id": owner.id, "full_name": owner.full_name,
+                  "phone": owner.phone},
+    }
+
+
+async def get_center_reservation(
+    db: AsyncSession, user: User, reservation_id: int
+) -> dict[str, object]:
+    center = await get_owned_center(db, user)
+    result = await db.execute(
+        select(Reservation)
+        .options(selectinload(Reservation.service), selectinload(Reservation.pet),
+                 selectinload(Reservation.user))
+        .where(Reservation.id == reservation_id)
+    )
+    reservation = result.scalar_one_or_none()
+    if reservation is None:
+        fail(404, "NOT_FOUND")
+    if reservation.center_id != center.id:
+        fail(403, "FORBIDDEN")
+    return _center_admin_reservation_dict(reservation)

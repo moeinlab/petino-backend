@@ -32,10 +32,16 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     user = await db.get(User, user_id)
-    if user is None or not user.is_active:
+    if user is None:
         raise HTTPException(
             status_code=401,
             detail={"detail": "UNAUTHORIZED", "code": "UNAUTHORIZED"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=401,
+            detail={"detail": "USER_INACTIVE", "code": "USER_INACTIVE"},
             headers={"WWW-Authenticate": "Bearer"},
         )
     # End the read-only auth transaction so service-layer transactions can begin cleanly.

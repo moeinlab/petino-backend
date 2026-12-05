@@ -65,11 +65,9 @@ async def login(
             or_(User.username == identifier, User.email == identifier)
         )
     )).scalar_one_or_none()
-    if (
-        user is None
-        or not user.is_active
-        or not verify_password(password, user.password_hash)
-    ):
+    if user is not None and not user.is_active:
+        fail(409, "USER_INACTIVE")
+    if user is None or not verify_password(password, user.password_hash):
         fail(401, "INVALID_CREDENTIALS")
     return (
         create_access_token(user.id, user.role, user.center_type),
@@ -89,8 +87,10 @@ async def refresh(db: AsyncSession, token: str) -> str:
         fail(401, "INVALID_REFRESH_TOKEN")
 
     user = await db.get(User, user_id)
-    if user is None or not user.is_active:
+    if user is None:
         fail(401, "INVALID_REFRESH_TOKEN")
+    if not user.is_active:
+        fail(409, "USER_INACTIVE")
     return create_access_token(user.id, user.role, user.center_type)
 
 
