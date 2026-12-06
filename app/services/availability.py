@@ -22,6 +22,9 @@ async def build_availability(
     if working is None or working.is_closed:
         return []
 
+    if service.duration_minutes is None or service.capacity_per_slot is None:
+        return []
+
     now = now_local_naive()
     current = datetime.combine(day, working.open_time)
     closing = datetime.combine(day, working.close_time)

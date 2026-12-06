@@ -20,7 +20,7 @@ from app.schemas.center import (
 from app.schemas.pet import PetCreate, PetPatch, PetOut, PetList
 from app.schemas.reservation import (
     ReservationCreate, ReservationOut, ReservationPage, ReservationCancel, ReservationStatus,
-    CancelOut, VerifyPaymentIn, VerifyPaymentOut, PayOut,
+    CancelOut, VerifyPaymentIn, VerifyPaymentOut, PayOut, PayIn,
 )
 from app.schemas.admin import (
     RejectCenterIn, AdminCenterPage, AdminUserPage, ToggleActiveOut,
@@ -32,6 +32,7 @@ from app.schemas.admin import (
     CenterAdminReservationPage, CenterAdminReservationOut,
 )
 from app.schemas.notification import NotificationPage, UnreadCount
+from app.schemas.daily_capacity import (DailyCapacityCreate, DailyCapacityPatch, DailyCapacityBulk, DailyCapacityPage, DailyCapacityOut, DailyCapacityBulkOut)
 from app.services import auth as auth_service
 from app.services import pets as pet_service
 from app.services import centers as center_service
@@ -142,11 +143,13 @@ async def center_services(
 async def center_availability(
     center_id: int,
     service_id: int,
-    date_value: date = Query(alias="date"),
+    date_value: date | None = Query(default=None, alias="date"),
+    start_date: date | None = None,
+    end_date: date | None = None,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     return await center_service.get_center_availability(
-        db, center_id, service_id, date_value
+        db, center_id, service_id, date_value, start_date, end_date
     )
 
 
@@ -230,11 +233,12 @@ async def get_reservation(
 @router.post("/reservations/{reservation_id}/pay", response_model=PayOut)
 async def pay(
     reservation_id: int,
+    data: PayIn,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(require_role("pet_owner")),
 ) -> dict[str, str]:
     return {
-        "payment_url": await make_payment_link(db, user, reservation_id)
+        "payment_url": await make_payment_link(db, user, reservation_id, data.payment_type)
     }
 
 
@@ -375,6 +379,49 @@ async def remove_service(
     user: User = Depends(require_role("center_admin")),
 ) -> Response:
     await center_admin_service.deactivate_center_service(db, user, service_id)
+    return Response(status_code=204)
+
+
+@router.get("/center-admin/daily-capacities", response_model=DailyCapacityPage)
+async def get_daily_capacities(
+    service_id: int, date_from: date, date_to: date,
+    page: int = Query(default=1, ge=1), limit: int = Query(default=30, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+):
+    return await center_admin_service.list_daily_capacities(db, user, service_id, date_from, date_to, page, limit)
+
+
+@router.post("/center-admin/daily-capacities", response_model=DailyCapacityOut, status_code=201)
+async def add_daily_capacity(
+    data: DailyCapacityCreate, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+):
+    return await center_admin_service.create_daily_capacity(db, user, data)
+
+
+@router.post("/center-admin/daily-capacities/bulk", response_model=DailyCapacityBulkOut)
+async def bulk_daily_capacity(
+    data: DailyCapacityBulk, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+):
+    return await center_admin_service.bulk_upsert_daily_capacities(db, user, data)
+
+
+@router.patch("/center-admin/daily-capacities/{capacity_id}", response_model=DailyCapacityOut)
+async def patch_daily_capacity(
+    capacity_id: int, data: DailyCapacityPatch, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+):
+    return await center_admin_service.update_daily_capacity(db, user, capacity_id, data)
+
+
+@router.delete("/center-admin/daily-capacities/{capacity_id}", status_code=204)
+async def remove_daily_capacity(
+    capacity_id: int, db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+):
+    await center_admin_service.delete_daily_capacity(db, user, capacity_id)
     return Response(status_code=204)
 
 

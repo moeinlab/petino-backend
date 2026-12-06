@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, date
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.common import ORMModel
 
 ReservationStatus = Literal["pending_payment", "confirmed", "completed", "cancelled", "expired", "refund_needed"]
@@ -8,10 +8,25 @@ ReservationStatus = Literal["pending_payment", "confirmed", "completed", "cancel
 class ReservationCreate(BaseModel):
     service_id: int
     pet_id: int
-    slot_start: datetime
+    slot_start: datetime | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+
+    @model_validator(mode="after")
+    def one_reservation_mode(self):
+        timed = self.slot_start is not None
+        dated = self.start_date is not None or self.end_date is not None
+        if timed == dated:
+            raise ValueError("provide either slot_start or start_date and end_date")
+        if dated and (self.start_date is None or self.end_date is None or self.start_date >= self.end_date):
+            raise ValueError("start_date must be before end_date")
+        return self
 
 class ReservationCancel(BaseModel):
     reason: str | None = None
+
+class PayIn(BaseModel):
+    payment_type: Literal["full", "prepayment"] = "prepayment"
 
 class VerifyPaymentIn(BaseModel):
     gateway_token: str
@@ -44,8 +59,11 @@ class ReservationOut(BaseModel):
     center: ReservationCenter
     service: ReservationService
     pet: ReservationPet
-    slot_start: datetime
-    slot_end: datetime
+    slot_start: datetime | None = None
+    slot_end: datetime | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    payment_type: Literal["full", "prepayment"] = "prepayment"
     total_price: int
     prepayment_amount: int
     paid_amount: int | None

@@ -56,8 +56,10 @@ def _reservation_dict(r: Reservation, include_payments=False):
     latest = max(r.payments, key=lambda x: x.created_at) if r.payments else None
     data = {
         "id": r.id, "status": r.status, "slot_start": r.slot_start,
-        "slot_end": r.slot_end, "total_price": r.total_price,
-        "prepayment_amount": r.prepayment_amount, "paid_amount": r.paid_amount,
+        "slot_end": r.slot_end, "start_date": r.start_date, "end_date": r.end_date,
+        "total_price": r.total_price,
+        "prepayment_amount": r.prepayment_amount, "payment_type": r.payment_type,
+        "paid_amount": r.paid_amount,
         "created_at": r.created_at,
         "center": {"id": r.center.id, "name": r.center.name, "city": r.center.city,
                    "status": r.center.status},
@@ -104,14 +106,14 @@ async def list_reservations(db: AsyncSession, center_id=None, user_id=None, pet_
     if status:
         stmt = stmt.where(Reservation.status == status)
     if date_from:
-        stmt = stmt.where(Reservation.slot_start >= datetime.combine(date_from, time.min))
+        stmt = stmt.where(or_(Reservation.slot_start >= datetime.combine(date_from, time.min), Reservation.start_date >= date_from))
     if date_to:
-        stmt = stmt.where(Reservation.slot_start < datetime.combine(date_to + timedelta(days=1), time.min))
+        stmt = stmt.where(or_(Reservation.slot_start < datetime.combine(date_to + timedelta(days=1), time.min), Reservation.start_date <= date_to))
     if payment_status:
         stmt = stmt.join(Payment).where(Payment.status == payment_status).distinct()
     total = await _count(db, stmt)
     rows = (await db.execute(_reservation_options(stmt).order_by(
-        Reservation.slot_start.desc()).offset((page-1)*limit).limit(limit))).scalars().unique().all()
+        Reservation.created_at.desc()).offset((page-1)*limit).limit(limit))).scalars().unique().all()
     return _page_payload([_reservation_dict(x) for x in rows], total, page, limit)
 
 

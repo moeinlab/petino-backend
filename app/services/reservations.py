@@ -1,5 +1,5 @@
 import secrets
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.sql.elements import ColumnElement
@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.models import (
-    BlockedSlot, Center, Payment, Pet, Reservation, Service, User, WorkingHour,
+    BlockedSlot, Center, DailyCapacity, Payment, Pet, Reservation, Service, User, WorkingHour,
 )
 from app.schemas.reservation import ReservationCreate
 from app.services.common import now_local_naive, notify
@@ -50,9 +50,20 @@ def validate_slot_in_working_hours(
     return end
 
 
+def calculate_payment_amount(
+    total_price: int, prepayment_amount: int, payment_type: str
+) -> int:
+    """Return the amount selected by the customer at the payment step."""
+    if payment_type == "full":
+        return total_price
+    if payment_type == "prepayment":
+        return prepayment_amount
+    fail(422, "VALIDATION_ERROR")
+
+
 def calculate_refund(
     status: str,
-    prepayment_amount: int,
+    paid_amount: int,
     slot_start: datetime,
     now: datetime,
 ) -> tuple[int, int]:
@@ -65,7 +76,7 @@ def calculate_refund(
         fail(409, "CANNOT_CANCEL_AFTER_START")
     hours_until = (slot_start - now).total_seconds() / 3600
     percentage = 80 if hours_until >= 24 else 40
-    return round(prepayment_amount * percentage / 100), percentage
+    return round(paid_amount * percentage / 100), percentage
 
 
 async def create_reservation(
@@ -94,66 +105,109 @@ async def create_reservation(
         if center is None or center.status != "approved":
             fail(409, "CENTER_SUSPENDED" if center is not None and center.status == "suspended" else "CENTER_NOT_APPROVED")
 
-        start = data.slot_start.replace(tzinfo=None)
-        now = now_local_naive()
-        if start < now:
-            fail(422, "VALIDATION_ERROR")
-        weekday = petino_weekday(start.date())
-        working = (await db.execute(
-            select(WorkingHour).where(
-                WorkingHour.center_id == center.id,
-                WorkingHour.day_of_week == weekday,
+        if center.type == "boarding":
+            if data.start_date is None or data.end_date is None or data.slot_start is not None:
+                fail(422, "VALIDATION_ERROR")
+            today = now_local_naive().date()
+            if data.start_date < today or data.start_date >= data.end_date:
+                fail(422, "VALIDATION_ERROR")
+            rows = (await db.execute(
+                select(DailyCapacity).where(
+                    DailyCapacity.service_id == locked_service.id,
+                    DailyCapacity.date >= data.start_date,
+                    DailyCapacity.date < data.end_date,
+                ).order_by(DailyCapacity.date).with_for_update()
+            )).scalars().all()
+            nights = (data.end_date - data.start_date).days
+            if len(rows) != nights:
+                fail(409, "DAILY_CAPACITY_NOT_DEFINED")
+            for capacity_row in rows:
+                if (locked_service.daily_capacity is not None and
+                        capacity_row.capacity > locked_service.daily_capacity):
+                    fail(409, "DAILY_CAPACITY_EXCEEDS_SERVICE_LIMIT")
+                if capacity_row.reserved_count >= capacity_row.capacity:
+                    fail(409, "DAILY_CAPACITY_FULL")
+            for capacity_row in rows:
+                capacity_row.reserved_count += 1
+            total = locked_service.price * nights
+            prepayment = round(total * settings.PREPAYMENT_PERCENT / 100)
+            now = now_local_naive()
+            reservation = Reservation(
+                user_id=user.id, center_id=center.id, service_id=locked_service.id,
+                pet_id=pet.id, start_date=data.start_date, end_date=data.end_date,
+                slot_start=None, slot_end=None, status="pending_payment",
+                total_price=total, prepayment_amount=prepayment,
+                hold_expires_at=now + timedelta(minutes=settings.HOLD_MINUTES),
             )
-        )).scalar_one_or_none()
-        if working is None:
-            fail(409, "SLOT_TAKEN")
-        end = validate_slot_in_working_hours(
-            start, locked_service.duration_minutes, working
-        )
-
-        blocked = (await db.execute(
-            select(BlockedSlot.id).where(
-                BlockedSlot.service_id == locked_service.id,
-                BlockedSlot.start_time < end,
-                BlockedSlot.end_time > start,
-            ).limit(1)
-        )).scalar_one_or_none()
-        if blocked is not None:
-            fail(409, "SLOT_TAKEN")
-
-        count = int((await db.execute(
-            select(func.count(Reservation.id)).where(
-                Reservation.service_id == locked_service.id,
-                _active_reservation_filter(now),
-                Reservation.slot_start < end,
-                Reservation.slot_end > start,
+            db.add(reservation)
+            await db.flush()
+            await notify(db, user.id, "reservation_update", "رزرو ایجاد شد",
+                         "رزرو شما در انتظار پرداخت است")
+            reservation_id = reservation.id
+        else:
+            if data.slot_start is None or data.start_date is not None or data.end_date is not None:
+                fail(422, "VALIDATION_ERROR")
+            if locked_service.duration_minutes is None or locked_service.capacity_per_slot is None:
+                fail(409, "SERVICE_CONFIGURATION_INVALID")
+            start = data.slot_start.replace(tzinfo=None)
+            now = now_local_naive()
+            if start < now:
+                fail(422, "VALIDATION_ERROR")
+            weekday = petino_weekday(start.date())
+            working = (await db.execute(
+                select(WorkingHour).where(
+                    WorkingHour.center_id == center.id,
+                    WorkingHour.day_of_week == weekday,
+                )
+            )).scalar_one_or_none()
+            if working is None:
+                fail(409, "SLOT_TAKEN")
+            end = validate_slot_in_working_hours(
+                start, locked_service.duration_minutes, working
             )
-        )).scalar_one())
-        if count >= locked_service.capacity_per_slot:
-            fail(409, "SLOT_FULL")
 
-        total = locked_service.price
-        prepayment = round(total * settings.PREPAYMENT_PERCENT / 100)
-        reservation = Reservation(
-            user_id=user.id,
-            center_id=center.id,
-            service_id=locked_service.id,
-            pet_id=pet.id,
-            slot_start=start,
-            slot_end=end,
-            status="pending_payment",
-            total_price=total,
-            prepayment_amount=prepayment,
-            hold_expires_at=now + timedelta(minutes=settings.HOLD_MINUTES),
-        )
-        db.add(reservation)
-        await db.flush()
-        await notify(
-            db, user.id, "reservation_update",
-            "رزرو ایجاد شد", "رزرو شما در انتظار پرداخت است",
-        )
-        reservation_id = reservation.id
+            blocked = (await db.execute(
+                select(BlockedSlot.id).where(
+                    BlockedSlot.service_id == locked_service.id,
+                    BlockedSlot.start_time < end,
+                    BlockedSlot.end_time > start,
+                ).limit(1)
+            )).scalar_one_or_none()
+            if blocked is not None:
+                fail(409, "SLOT_TAKEN")
 
+            count = int((await db.execute(
+                select(func.count(Reservation.id)).where(
+                    Reservation.service_id == locked_service.id,
+                    _active_reservation_filter(now),
+                    Reservation.slot_start < end,
+                    Reservation.slot_end > start,
+                )
+            )).scalar_one())
+            if count >= locked_service.capacity_per_slot:
+                fail(409, "SLOT_FULL")
+
+            total = locked_service.price
+            prepayment = round(total * settings.PREPAYMENT_PERCENT / 100)
+            reservation = Reservation(
+                user_id=user.id,
+                center_id=center.id,
+                service_id=locked_service.id,
+                pet_id=pet.id,
+                slot_start=start,
+                slot_end=end,
+                status="pending_payment",
+                total_price=total,
+                prepayment_amount=prepayment,
+                hold_expires_at=now + timedelta(minutes=settings.HOLD_MINUTES),
+            )
+            db.add(reservation)
+            await db.flush()
+            await notify(
+                db, user.id, "reservation_update",
+                "رزرو ایجاد شد", "رزرو شما در انتظار پرداخت است",
+            )
+            reservation_id = reservation.id
     return await load_reservation(db, reservation_id)
 
 
@@ -219,7 +273,7 @@ async def get_user_reservation(
 
 
 async def make_payment_link(
-    db: AsyncSession, user: User, reservation_id: int
+    db: AsyncSession, user: User, reservation_id: int, payment_type: str
 ) -> str:
     """Create the frontend mock-gateway URL for an active reservation hold."""
     async with db.begin():
@@ -234,6 +288,9 @@ async def make_payment_link(
             fail(409, "HOLD_EXPIRED")
         if reservation.status != "pending_payment":
             fail(409, "INVALID_STATUS")
+        if payment_type not in ("full", "prepayment"):
+            fail(422, "VALIDATION_ERROR")
+        reservation.payment_type = payment_type
         if (
             reservation.hold_expires_at is None
             or reservation.hold_expires_at <= now_local_naive()
@@ -280,13 +337,23 @@ async def verify_payment(
             )
             if valid_hold:
                 reservation.status = "confirmed"
-                reservation.paid_amount = reservation.prepayment_amount
+                payment_amount = calculate_payment_amount(
+                    reservation.total_price,
+                    reservation.prepayment_amount,
+                    reservation.payment_type,
+                )
+                reservation.paid_amount = payment_amount
                 payment_status = "success"
                 final_status = "confirmed"
                 title = "پرداخت موفق"
                 body = "رزرو شما قطعی شد"
             else:
                 reservation.status = "refund_needed"
+                payment_amount = calculate_payment_amount(
+                    reservation.total_price,
+                    reservation.prepayment_amount,
+                    reservation.payment_type,
+                )
                 reservation.paid_amount = None
                 payment_status = "refunded"
                 final_status = "refund_needed"
@@ -295,7 +362,7 @@ async def verify_payment(
 
             db.add(Payment(
                 reservation_id=reservation.id,
-                amount=reservation.prepayment_amount,
+                amount=payment_amount,
                 method="online_gateway",
                 status=payment_status,
                 gateway_ref=None,
@@ -322,10 +389,12 @@ async def cancel_reservation(
             fail(403, "FORBIDDEN")
         if reservation.status not in ("pending_payment", "confirmed"):
             fail(409, "INVALID_STATUS")
+        if reservation.start_date is not None:
+            fail(409, "CANNOT_CANCEL_BOARDING_RESERVATION")
 
         refund, percentage = calculate_refund(
             reservation.status,
-            reservation.prepayment_amount,
+            reservation.paid_amount or reservation.prepayment_amount,
             reservation.slot_start,
             now_local_naive(),
         )

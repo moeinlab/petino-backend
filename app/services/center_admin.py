@@ -6,13 +6,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.models import (
-    BlockedSlot, Center, Document, Reservation, Service, User, WorkingHour,
+    BlockedSlot, Center, DailyCapacity, Document, Reservation, Service, User, WorkingHour,
 )
 from app.schemas.center import (
     BlockedSlotCreate, ServiceCreate, ServicePatch, WorkingHoursReplace,
 )
 from app.services.centers import get_owned_center
 from app.utils.errors import fail
+from app.utils.datetime import petino_weekday
+from app.schemas.daily_capacity import DailyCapacityCreate, DailyCapacityPatch, DailyCapacityBulk
 
 
 def validate_document_content(
@@ -125,9 +127,24 @@ async def list_center_services(db: AsyncSession, user: User) -> dict[str, list[S
 async def create_center_service(
     db: AsyncSession, user: User, data: ServiceCreate
 ) -> Service:
-    """Create a service for the current center."""
+    """Create a time-slot or date-range service for the current center."""
     center = await get_owned_center(db, user)
-    service = Service(center_id=center.id, **data.model_dump())
+    values = data.model_dump()
+    if center.type == "boarding":
+        if values.get("daily_capacity") is None:
+            fail(422, "VALIDATION_ERROR")
+        if values.get("duration_minutes") is not None or values.get("capacity_per_slot") is not None:
+            fail(422, "VALIDATION_ERROR")
+        values["duration_minutes"] = None
+        values["capacity_per_slot"] = None
+    else:
+        if values.get("duration_minutes") is None:
+            fail(422, "VALIDATION_ERROR")
+        values["capacity_per_slot"] = values.get("capacity_per_slot") or 1
+        if values.get("daily_capacity") is not None:
+            fail(422, "VALIDATION_ERROR")
+        values["daily_capacity"] = None
+    service = Service(center_id=center.id, **values)
     db.add(service)
     await db.commit()
     await db.refresh(service)
@@ -145,7 +162,21 @@ async def update_center_service(
     service = service_result.scalar_one_or_none()
     if service is None or service.center_id != center.id:
         fail(404, "SERVICE_NOT_FOUND")
-    for key, value in data.model_dump(exclude_unset=True).items():
+    values = data.model_dump(exclude_unset=True)
+    if center.type == "boarding":
+        if "daily_capacity" in values and values["daily_capacity"] is None:
+            fail(422, "VALIDATION_ERROR")
+        if "duration_minutes" in values or "capacity_per_slot" in values:
+            fail(400, "BAD_REQUEST")
+        if values.get("daily_capacity") is not None:
+            max_row = (await db.execute(select(func.max(DailyCapacity.capacity)).where(
+                DailyCapacity.service_id == service.id))).scalar_one()
+            if max_row is not None and max_row > values["daily_capacity"]:
+                fail(409, "DAILY_CAPACITY_EXCEEDS_SERVICE_LIMIT")
+    else:
+        if "daily_capacity" in values:
+            fail(400, "BAD_REQUEST")
+    for key, value in values.items():
         if value is not None:
             setattr(service, key, value)
     await db.commit()
@@ -242,13 +273,13 @@ async def list_center_reservations(
         stmt = stmt.where(Reservation.status == status_filter)
     if date_from:
         stmt = stmt.where(
-            Reservation.slot_start >= datetime.combine(date_from, time.min)
+            ((Reservation.slot_start >= datetime.combine(date_from, time.min)) | (Reservation.start_date >= date_from))
         )
     if date_to:
         stmt = stmt.where(
-            Reservation.slot_start < datetime.combine(
+            ((Reservation.slot_start < datetime.combine(
                 date_to + timedelta(days=1), time.min
-            )
+            )) | (Reservation.start_date <= date_to))
         )
     total = int((await db.execute(
         select(func.count()).select_from(stmt.subquery())
@@ -259,7 +290,7 @@ async def list_center_reservations(
             selectinload(Reservation.pet),
             selectinload(Reservation.user),
         )
-        .order_by(Reservation.slot_start.desc())
+        .order_by(Reservation.created_at.desc())
         .offset((page - 1) * limit)
         .limit(limit)
     )
@@ -279,8 +310,11 @@ def _center_admin_reservation_dict(row: Reservation) -> dict[str, object]:
         "status": row.status,
         "slot_start": row.slot_start,
         "slot_end": row.slot_end,
+        "start_date": row.start_date,
+        "end_date": row.end_date,
         "total_price": row.total_price,
         "prepayment_amount": row.prepayment_amount,
+        "payment_type": row.payment_type,
         "paid_amount": row.paid_amount,
         "created_at": row.created_at,
         "service": {"id": row.service.id, "name": row.service.name,
@@ -311,3 +345,90 @@ async def get_center_reservation(
     if reservation.center_id != center.id:
         fail(403, "FORBIDDEN")
     return _center_admin_reservation_dict(reservation)
+
+
+async def _owned_boarding_service(db: AsyncSession, user: User, service_id: int) -> Service:
+    center = await get_owned_center(db, user)
+    service = (await db.execute(select(Service).where(Service.id == service_id))).scalar_one_or_none()
+    if service is None or service.center_id != center.id:
+        fail(404, "SERVICE_NOT_FOUND")
+    if center.type != "boarding" or service.daily_capacity is None:
+        fail(400, "BAD_REQUEST")
+    return service
+
+
+def _capacity_dict(row: DailyCapacity) -> dict[str, object]:
+    return {"id": row.id, "service_id": row.service_id, "date": row.date,
+            "capacity": row.capacity, "reserved_count": row.reserved_count}
+
+
+async def list_daily_capacities(db: AsyncSession, user: User, service_id: int,
+                                date_from: date, date_to: date, page: int, limit: int):
+    if date_from > date_to:
+        fail(400, "BAD_REQUEST")
+    await _owned_boarding_service(db, user, service_id)
+    stmt = select(DailyCapacity).where(DailyCapacity.service_id == service_id,
+        DailyCapacity.date >= date_from, DailyCapacity.date <= date_to)
+    total = int((await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one())
+    rows = (await db.execute(stmt.order_by(DailyCapacity.date).offset((page-1)*limit).limit(limit))).scalars().all()
+    return {"items": [_capacity_dict(x) for x in rows], "total": total, "page": page, "limit": limit}
+
+
+async def create_daily_capacity(db: AsyncSession, user: User, data: DailyCapacityCreate):
+    service = await _owned_boarding_service(db, user, data.service_id)
+    if service.daily_capacity is not None and data.capacity > service.daily_capacity:
+        fail(409, "DAILY_CAPACITY_EXCEEDS_SERVICE_LIMIT")
+    row = (await db.execute(select(DailyCapacity).where(
+        DailyCapacity.service_id == data.service_id, DailyCapacity.date == data.date
+    ).with_for_update())).scalar_one_or_none()
+    if row is not None:
+        fail(409, "DAILY_CAPACITY_ALREADY_EXISTS")
+    row = DailyCapacity(service_id=data.service_id, date=data.date, capacity=data.capacity, reserved_count=0)
+    db.add(row); await db.commit(); await db.refresh(row)
+    return _capacity_dict(row)
+
+
+async def update_daily_capacity(db: AsyncSession, user: User, capacity_id: int, data: DailyCapacityPatch):
+    center = await get_owned_center(db, user)
+    row = (await db.execute(select(DailyCapacity).where(DailyCapacity.id == capacity_id).with_for_update())).scalar_one_or_none()
+    if row is None: fail(404, "NOT_FOUND")
+    service = await db.get(Service, row.service_id)
+    if service is None or service.center_id != center.id: fail(403, "FORBIDDEN")
+    if service.daily_capacity is not None and data.capacity > service.daily_capacity:
+        fail(409, "DAILY_CAPACITY_EXCEEDS_SERVICE_LIMIT")
+    if data.capacity < row.reserved_count: fail(409, "CAPACITY_BELOW_RESERVED_COUNT")
+    row.capacity = data.capacity; await db.commit(); await db.refresh(row)
+    return _capacity_dict(row)
+
+
+async def delete_daily_capacity(db: AsyncSession, user: User, capacity_id: int):
+    center = await get_owned_center(db, user)
+    row = (await db.execute(select(DailyCapacity).where(DailyCapacity.id == capacity_id).with_for_update())).scalar_one_or_none()
+    if row is None: fail(404, "NOT_FOUND")
+    service = await db.get(Service, row.service_id)
+    if service is None or service.center_id != center.id: fail(403, "FORBIDDEN")
+    if row.reserved_count > 0: fail(409, "DAILY_CAPACITY_HAS_RESERVATIONS")
+    await db.delete(row); await db.commit()
+
+
+async def bulk_upsert_daily_capacities(db: AsyncSession, user: User, data: DailyCapacityBulk):
+    service = await _owned_boarding_service(db, user, data.service_id)
+    if service.daily_capacity is not None and data.capacity > service.daily_capacity:
+        fail(409, "DAILY_CAPACITY_EXCEEDS_SERVICE_LIMIT")
+    created = updated = 0
+    current = data.date_from
+    while current <= data.date_to:
+        if data.days_of_week is None or petino_weekday(current) in data.days_of_week:
+            row = (await db.execute(select(DailyCapacity).where(
+                DailyCapacity.service_id == data.service_id, DailyCapacity.date == current
+            ).with_for_update())).scalar_one_or_none()
+            if row is None:
+                db.add(DailyCapacity(service_id=data.service_id, date=current, capacity=data.capacity, reserved_count=0))
+                created += 1
+            else:
+                if data.capacity < row.reserved_count:
+                    fail(409, "CAPACITY_BELOW_RESERVED_COUNT")
+                row.capacity = data.capacity; updated += 1
+        current += timedelta(days=1)
+    await db.commit()
+    return {"created": created, "updated": updated}

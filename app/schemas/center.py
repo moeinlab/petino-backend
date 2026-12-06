@@ -1,4 +1,5 @@
 from datetime import date, time, datetime
+from datetime import date as Date
 from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from app.schemas.common import ORMModel
@@ -23,7 +24,7 @@ class WorkingHoursReplace(BaseModel):
         return self
 
 class CenterCreate(BaseModel):
-    type: Literal["vet", "grooming"]
+    type: Literal["vet", "grooming", "boarding", "daycare"]
     name: str = Field(min_length=1, max_length=160)
     description: str
     phone: str = Field(max_length=40)
@@ -31,7 +32,7 @@ class CenterCreate(BaseModel):
     city: str = Field(max_length=100)
 
 class CenterPatch(BaseModel):
-    type: Literal["vet", "grooming"] | None = None
+    type: Literal["vet", "grooming", "boarding", "daycare"] | None = None
     name: str | None = Field(default=None, min_length=1, max_length=160)
     description: str | None = None
     phone: str | None = Field(default=None, max_length=40)
@@ -101,13 +102,14 @@ class ServiceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str
     price: int = Field(gt=0)
-    duration_minutes: int = Field(ge=15, le=480)
-    capacity_per_slot: int = Field(default=1, ge=1, le=10)
+    duration_minutes: int | None = Field(default=None, ge=15, le=480)
+    capacity_per_slot: int | None = Field(default=None, ge=1, le=10)
+    daily_capacity: int | None = Field(default=None, gt=0)
     payment_methods: list[Literal["online", "in_person"]] = Field(min_length=1)
     acceptance_conditions: str = ""
     @model_validator(mode="after")
-    def duration_multiple(self) -> Self:
-        if self.duration_minutes % 15:
+    def validate_capacity_fields(self) -> Self:
+        if self.duration_minutes is not None and self.duration_minutes % 15:
             raise ValueError("duration_minutes must be multiple of 15")
         return self
 
@@ -117,6 +119,7 @@ class ServicePatch(BaseModel):
     price: int | None = Field(default=None, gt=0)
     duration_minutes: int | None = Field(default=None, ge=15, le=480)
     capacity_per_slot: int | None = Field(default=None, ge=1, le=10)
+    daily_capacity: int | None = Field(default=None, gt=0)
     payment_methods: list[Literal["online", "in_person"]] | None = Field(default=None, min_length=1)
     acceptance_conditions: str | None = None
     @model_validator(mode="after")
@@ -127,7 +130,7 @@ class ServicePatch(BaseModel):
 
     @field_validator(
         "name", "description", "price", "duration_minutes",
-        "capacity_per_slot", "payment_methods", "acceptance_conditions",
+        "capacity_per_slot", "daily_capacity", "payment_methods", "acceptance_conditions",
         mode="before",
     )
     @classmethod
@@ -143,8 +146,9 @@ class ServiceOut(BaseModel):
     name: str
     description: str
     price: int
-    duration_minutes: int
-    capacity_per_slot: int
+    duration_minutes: int | None = None
+    capacity_per_slot: int | None = None
+    daily_capacity: int | None = None
     payment_methods: list[str]
     acceptance_conditions: str
     is_active: bool
@@ -156,8 +160,9 @@ class PublicServiceOut(BaseModel):
     name: str
     description: str
     price: int
-    duration_minutes: int
-    capacity_per_slot: int
+    duration_minutes: int | None = None
+    capacity_per_slot: int | None = None
+    daily_capacity: int | None = None
     payment_methods: list[str]
 
 class AdminServiceOut(PublicServiceOut):
@@ -195,9 +200,19 @@ class AvailabilitySlot(BaseModel):
     end_time: str
     is_available: bool
 
-class AvailabilityOut(BaseModel):
+class DailyCapacityAvailability(BaseModel):
     date: date
-    slots: list[AvailabilitySlot]
+    capacity: int
+    reserved_count: int
+    is_available: bool
+
+class AvailabilityOut(BaseModel):
+    date: Date | None = None
+    slots: list[AvailabilitySlot] = Field(default_factory=list)
+    start_date: Date | None = None
+    end_date: Date | None = None
+    is_available: bool | None = None
+    daily_capacities: list[DailyCapacityAvailability] = Field(default_factory=list)
 
 class CenterPage(BaseModel):
     items: list[CenterCard]

@@ -1,8 +1,8 @@
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from app.models import Center, Service, User, WorkingHour
+from app.models import Center, DailyCapacity, Service, User, WorkingHour
 from app.schemas.center import CenterCreate, CenterPatch
 from app.services.availability import build_availability
 from app.utils.errors import fail
@@ -150,21 +150,40 @@ async def list_public_services(db: AsyncSession, center_id: int) -> list[Service
 
 
 async def get_center_availability(
-    db: AsyncSession, center_id: int, service_id: int, requested_date: date
+    db: AsyncSession, center_id: int, service_id: int, requested_date: date | None = None,
+    start_date: date | None = None, end_date: date | None = None,
 ) -> dict[str, object]:
-    """Validate the public center/service pair and build its slots."""
+    """Return time slots or date-range capacity depending on the center type."""
     center = await db.get(Center, center_id)
     service = await db.get(Service, service_id)
-    if (
-        center is None
-        or center.status != "approved"
-        or service is None
-        or service.center_id != center_id
-        or not service.is_active
-    ):
+    if (center is None or center.status != "approved" or service is None
+            or service.center_id != center_id or not service.is_active):
         fail(404, "SERVICE_NOT_FOUND")
-    slots = await build_availability(db, service, requested_date)
-    return {"date": requested_date, "slots": slots}
+    if center.type == "boarding":
+        if start_date is None or end_date is None or start_date >= end_date:
+            fail(422, "VALIDATION_ERROR")
+        rows = (await db.execute(
+            select(DailyCapacity).where(
+                DailyCapacity.service_id == service.id,
+                DailyCapacity.date >= start_date, DailyCapacity.date < end_date,
+            ).order_by(DailyCapacity.date)
+        )).scalars().all()
+        by_date = {row.date: row for row in rows}
+        days = []
+        current = start_date
+        while current < end_date:
+            row = by_date.get(current)
+            capacity = row.capacity if row else 0
+            reserved = row.reserved_count if row else 0
+            days.append({"date": current, "capacity": capacity, "reserved_count": reserved,
+                         "is_available": bool(row and reserved < capacity)})
+            current += timedelta(days=1)
+        return {"start_date": start_date, "end_date": end_date,
+                "is_available": bool(days) and all(x["is_available"] for x in days),
+                "daily_capacities": days, "slots": []}
+    if requested_date is None:
+        fail(422, "VALIDATION_ERROR")
+    return {"date": requested_date, "slots": await build_availability(db, service, requested_date)}
 
 
 async def create_owned_center(
@@ -238,9 +257,10 @@ async def submit_owned_center(db: AsyncSession, user: User) -> dict[str, str]:
         center.name, center.description, center.phone,
         center.address_text, center.city,
     ]
+    requires_working_hours = center.type != "boarding"
     if (
         not all(value and value.strip() for value in required)
-        or hours is None
+        or (requires_working_hours and hours is None)
         or service is None
     ):
         fail(400, "INCOMPLETE_CENTER")

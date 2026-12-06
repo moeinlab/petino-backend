@@ -123,14 +123,15 @@ class AdminServiceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str
     price: int = Field(gt=0)
-    duration_minutes: int = Field(ge=15, le=480)
-    capacity_per_slot: int = Field(default=1, ge=1, le=10)
+    duration_minutes: int | None = Field(default=None, ge=15, le=480)
+    capacity_per_slot: int | None = Field(default=None, ge=1, le=10)
+    daily_capacity: int | None = Field(default=None, gt=0)
     payment_methods: list[Literal["online", "in_person"]] = Field(min_length=1)
     acceptance_conditions: str = ""
 
     @model_validator(mode="after")
     def valid_duration(self) -> Self:
-        if self.duration_minutes % 15:
+        if self.duration_minutes is not None and self.duration_minutes % 15:
             raise ValueError("duration_minutes must be multiple of 15")
         return self
 
@@ -141,6 +142,7 @@ class AdminServicePatch(BaseModel):
     price: int | None = Field(default=None, gt=0)
     duration_minutes: int | None = Field(default=None, ge=15, le=480)
     capacity_per_slot: int | None = Field(default=None, ge=1, le=10)
+    daily_capacity: int | None = Field(default=None, gt=0)
     payment_methods: list[Literal["online", "in_person"]] | None = Field(default=None, min_length=1)
     acceptance_conditions: str | None = None
     is_active: bool | None = None
@@ -152,7 +154,7 @@ class AdminServicePatch(BaseModel):
         return self
 
     @field_validator("name", "description", "price", "duration_minutes",
-                     "capacity_per_slot", "payment_methods", "acceptance_conditions",
+                     "capacity_per_slot", "daily_capacity", "payment_methods", "acceptance_conditions",
                      "is_active", mode="before")
     @classmethod
     def patch_values_not_null(cls, value):
@@ -265,8 +267,9 @@ class AdminServiceOut(BaseModel):
     name: str
     description: str
     price: int
-    duration_minutes: int
-    capacity_per_slot: int
+    duration_minutes: int | None = None
+    capacity_per_slot: int | None = None
+    daily_capacity: int | None = None
     payment_methods: list[str]
     acceptance_conditions: str
     is_active: bool
@@ -292,8 +295,11 @@ class AdminReservationPage(BaseModel):
 class AdminReservationDetail(BaseModel):
     id: int
     status: str
-    slot_start: datetime
-    slot_end: datetime
+    slot_start: datetime | None = None
+    slot_end: datetime | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    payment_type: Literal["full", "prepayment"] = "prepayment"
     total_price: int
     prepayment_amount: int
     paid_amount: int | None
@@ -319,8 +325,11 @@ class CenterAdminReservationPet(BaseModel):
 class CenterAdminReservationOut(BaseModel):
     id: int
     status: str
-    slot_start: datetime
-    slot_end: datetime
+    slot_start: datetime | None = None
+    slot_end: datetime | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    payment_type: Literal["full", "prepayment"] = "prepayment"
     total_price: int
     prepayment_amount: int
     paid_amount: int | None

@@ -83,8 +83,9 @@ class Service(Base):
     name: Mapped[str] = mapped_column(String(160))
     description: Mapped[str] = mapped_column(Text)
     price: Mapped[int] = mapped_column(Integer)
-    duration_minutes: Mapped[int] = mapped_column(Integer)
-    capacity_per_slot: Mapped[int] = mapped_column(Integer, default=1)
+    duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    capacity_per_slot: Mapped[int | None] = mapped_column(Integer, nullable=True, default=1)
+    daily_capacity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     payment_methods: Mapped[list[str]] = mapped_column(JSON)
     acceptance_conditions: Mapped[str] = mapped_column(Text, default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -123,6 +124,7 @@ class Pet(Base):
 class Reservation(Base):
     __tablename__ = "reservations"
     __table_args__ = (
+        CheckConstraint("payment_type IN ('full', 'prepayment')", name="ck_reservations_payment_type"),
         Index("ix_reservations_service_slot", "service_id", "slot_start", "slot_end"),
         Index("ix_reservations_user_id", "user_id"),
         Index("ix_reservations_center_id", "center_id"),
@@ -132,9 +134,12 @@ class Reservation(Base):
     center_id: Mapped[int] = mapped_column(ForeignKey("centers.id"))
     service_id: Mapped[int] = mapped_column(ForeignKey("services.id"))
     pet_id: Mapped[int] = mapped_column(ForeignKey("pets.id"))
-    slot_start: Mapped[datetime] = mapped_column(DateTime, index=True)
-    slot_end: Mapped[datetime] = mapped_column(DateTime)
+    slot_start: Mapped[datetime | None] = mapped_column(DateTime, index=True, nullable=True)
+    slot_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="pending_payment", index=True)
+    payment_type: Mapped[str] = mapped_column(String(20), default="prepayment", server_default="prepayment")
     total_price: Mapped[int] = mapped_column(Integer)
     prepayment_amount: Mapped[int] = mapped_column(Integer)
     paid_amount: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -169,3 +174,16 @@ class Notification(Base):
     is_read: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     user: Mapped[User] = relationship(back_populates="notifications", lazy="selectin")
+
+
+class DailyCapacity(Base):
+    __tablename__ = "daily_capacities"
+    __table_args__ = (
+        UniqueConstraint("service_id", "date", name="uq_daily_capacities_service_date"),
+        Index("ix_daily_capacities_service_date", "service_id", "date"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id", ondelete="CASCADE"), index=True)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    capacity: Mapped[int] = mapped_column(Integer, nullable=False)
+    reserved_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

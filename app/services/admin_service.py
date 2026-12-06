@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError
 
-from app.models import Center, Document, WorkingHour, Service, Reservation, Payment, Pet, User
+from app.models import Center, Document, WorkingHour, Service, Reservation, Payment, Pet, User, DailyCapacity
 from app.services.common import notify
 from app.core.security import hash_password
 from app.utils.errors import fail
@@ -62,6 +62,7 @@ def _service_dict(service: Service):
         "description": service.description, "price": service.price,
         "duration_minutes": service.duration_minutes,
         "capacity_per_slot": service.capacity_per_slot,
+        "daily_capacity": service.daily_capacity,
         "payment_methods": service.payment_methods,
         "acceptance_conditions": service.acceptance_conditions,
         "is_active": service.is_active, "created_at": service.created_at,
@@ -100,7 +101,18 @@ async def create_service(db: AsyncSession, data: AdminServiceCreate):
     center = await db.get(Center, data.center_id)
     if center is None:
         fail(404, "NOT_FOUND")
-    service = Service(**data.model_dump())
+    values = data.model_dump()
+    if center.type == "boarding":
+        if values.get("daily_capacity") is None or values.get("duration_minutes") is not None or values.get("capacity_per_slot") is not None:
+            fail(422, "VALIDATION_ERROR")
+        values["duration_minutes"] = None
+        values["capacity_per_slot"] = None
+    else:
+        if values.get("duration_minutes") is None or values.get("daily_capacity") is not None:
+            fail(422, "VALIDATION_ERROR")
+        values["daily_capacity"] = None
+        values["capacity_per_slot"] = values.get("capacity_per_slot") or 1
+    service = Service(**values)
     db.add(service)
     await db.commit()
     return await get_service(db, service.id)
@@ -112,6 +124,16 @@ async def update_service(db: AsyncSession, service_id: int, data: AdminServicePa
     if service is None:
         fail(404, "NOT_FOUND")
     values = data.model_dump(exclude_unset=True)
+    center = await db.get(Center, service.center_id)
+    if center and center.type == "boarding":
+        if "duration_minutes" in values or "capacity_per_slot" in values:
+            fail(400, "BAD_REQUEST")
+        if values.get("daily_capacity") is not None:
+            max_row = (await db.execute(select(func.max(DailyCapacity.capacity)).where(DailyCapacity.service_id == service.id))).scalar_one()
+            if max_row is not None and max_row > values["daily_capacity"]:
+                fail(409, "DAILY_CAPACITY_EXCEEDS_SERVICE_LIMIT")
+    elif "daily_capacity" in values:
+        fail(400, "BAD_REQUEST")
     if values.get("is_active") is False:
         await _ensure_no_active_service_reservations(db, service_id)
     for key, value in values.items():

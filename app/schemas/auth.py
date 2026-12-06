@@ -3,7 +3,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 from app.schemas.common import ORMModel
 
 Role = Literal["pet_owner", "center_admin", "system_admin"]
-CenterType = Literal["vet", "grooming"]
+CenterType = Literal["vet", "grooming", "boarding", "daycare"]
 
 class RegisterIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
