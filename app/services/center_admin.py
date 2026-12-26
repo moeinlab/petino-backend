@@ -210,6 +210,8 @@ async def list_blocked_slots(
 ) -> dict[str, list[BlockedSlot]]:
     """Return blocked time ranges for the current center."""
     center = await get_owned_center(db, user)
+    if center.type == "boarding":
+        fail(400, "BAD_REQUEST")
     rows = (await db.execute(
         select(BlockedSlot)
         .join(Service)
@@ -224,6 +226,8 @@ async def create_blocked_slot(
 ) -> BlockedSlot:
     """Create a blocked time range for one owned service."""
     center = await get_owned_center(db, user)
+    if center.type == "boarding":
+        fail(400, "BAD_REQUEST")
     service_result = await db.execute(
         select(Service).where(Service.id == data.service_id).with_for_update()
     )
@@ -242,6 +246,8 @@ async def delete_blocked_slot(
 ) -> None:
     """Delete a blocked time range belonging to the current center."""
     center = await get_owned_center(db, user)
+    if center.type == "boarding":
+        fail(400, "BAD_REQUEST")
     slot = await db.get(BlockedSlot, blocked_id)
     if slot is None:
         fail(404, "NOT_FOUND")
