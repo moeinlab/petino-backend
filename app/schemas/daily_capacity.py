@@ -4,16 +4,16 @@ from pydantic import BaseModel, Field, model_validator
 class DailyCapacityCreate(BaseModel):
     service_id: int = Field(gt=0)
     date: date
-    capacity: int = Field(gt=0)
+    capacity: int = Field(ge=0)
 
 class DailyCapacityPatch(BaseModel):
-    capacity: int = Field(gt=0)
+    capacity: int = Field(ge=0)
 
 class DailyCapacityBulk(BaseModel):
     service_id: int = Field(gt=0)
     date_from: date
     date_to: date
-    capacity: int = Field(gt=0)
+    capacity: int = Field(ge=0)
     days_of_week: list[int] | None = None
 
     @model_validator(mode="after")
