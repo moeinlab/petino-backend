@@ -313,6 +313,15 @@ async def upload_center_photo(file: UploadFile = File(...), db: AsyncSession = D
     return center_service.center_out(center)
 
 
+@router.delete("/center-admin/center/photo", response_model=CenterOut)
+async def delete_center_photo(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> dict[str, object]:
+    center = await center_admin_service.delete_center_photo(db, user)
+    return center_service.center_out(center)
+
+
 @router.post("/center-admin/center/submit", response_model=StatusOut)
 async def submit_center(
     db: AsyncSession = Depends(get_db),
@@ -376,6 +385,15 @@ async def upload_service_photo(service_id: int, file: UploadFile = File(...),
     return await center_admin_service.upload_service_photo(
         db, user, service_id, file.filename, file.content_type, content
     )
+
+
+@router.delete("/center-admin/services/{service_id}/photo", response_model=ServiceOut)
+async def delete_service_photo(
+    service_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> Service:
+    return await center_admin_service.delete_service_photo(db, user, service_id)
 
 
 @router.patch("/center-admin/services/{service_id}", response_model=ServiceOut)
