@@ -8,6 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.router import api_router
 from app.db.session import engine
@@ -70,7 +72,19 @@ async def validation_exception_handler(
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok"}
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "detail": "Service is starting or database is unavailable",
+                "code": "SERVICE_NOT_READY",
+            },
+            headers={"Retry-After": "5"},
+        ) from exc
+    return {"status": "ok", "database": "ok"}
 
 
 app.include_router(api_router, prefix="/api/v1")
