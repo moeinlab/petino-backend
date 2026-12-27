@@ -114,7 +114,11 @@ def _remove_previous_image(photo_url: str | None) -> None:
         candidate.relative_to(root)
     except ValueError:
         return
-    candidate.unlink(missing_ok=True)
+    try:
+        candidate.unlink(missing_ok=True)
+    except OSError:
+        # The new image is already committed; a stale old file must not fail the upload.
+        pass
 
 
 async def upload_center_photo(db: AsyncSession, user: User, filename: str | None, content_type: str | None, content: bytes) -> Center:
