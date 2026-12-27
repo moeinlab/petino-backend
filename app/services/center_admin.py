@@ -87,6 +87,85 @@ async def upload_center_document(
     }
 
 
+def validate_image_content(filename: str | None, content_type: str | None, content: bytes, max_size: int) -> str:
+    """Validate a supported image by extension, MIME type, size, and signature."""
+    suffix = Path(filename or "").suffix.lower()
+    allowed = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+    if suffix not in allowed or content_type != allowed.get(suffix) or not content or len(content) > max_size:
+        fail(422, "VALIDATION_ERROR")
+    signatures = {
+        ".jpg": content.startswith(b"\xff\xd8\xff"),
+        ".jpeg": content.startswith(b"\xff\xd8\xff"),
+        ".png": content.startswith(b"\x89PNG\r\n\x1a\n"),
+        ".webp": len(content) >= 12 and content.startswith(b"RIFF") and content[8:12] == b"WEBP",
+    }
+    if not signatures[suffix]:
+        fail(422, "VALIDATION_ERROR")
+    return suffix
+
+
+def _remove_previous_image(photo_url: str | None) -> None:
+    """Remove only a previous image stored under this app's uploads directory."""
+    if not photo_url or not photo_url.startswith("/uploads/images/"):
+        return
+    root = Path(settings.UPLOAD_DIR).resolve()
+    candidate = (root / photo_url.removeprefix("/uploads/")).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return
+    candidate.unlink(missing_ok=True)
+
+
+async def upload_center_photo(db: AsyncSession, user: User, filename: str | None, content_type: str | None, content: bytes) -> Center:
+    """Replace the current center's public profile image."""
+    center = await get_owned_center(db, user)
+    suffix = validate_image_content(filename, content_type, content, settings.MAX_UPLOAD_SIZE)
+    directory = Path(settings.UPLOAD_DIR) / "images" / "centers" / str(center.id)
+    directory.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid4().hex}{suffix}"
+    file_path = directory / stored_name
+    file_path.write_bytes(content)
+    previous_url = center.photo_url
+    center.photo_url = f"/uploads/images/centers/{center.id}/{stored_name}"
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        file_path.unlink(missing_ok=True)
+        raise
+    await db.refresh(center)
+    if previous_url != center.photo_url:
+        _remove_previous_image(previous_url)
+    return center
+
+
+async def upload_service_photo(db: AsyncSession, user: User, service_id: int, filename: str | None, content_type: str | None, content: bytes) -> Service:
+    """Replace the image for a service owned by the current center."""
+    center = await get_owned_center(db, user)
+    service = (await db.execute(select(Service).where(Service.id == service_id).with_for_update())).scalar_one_or_none()
+    if service is None or service.center_id != center.id:
+        fail(404, "SERVICE_NOT_FOUND")
+    suffix = validate_image_content(filename, content_type, content, settings.MAX_UPLOAD_SIZE)
+    directory = Path(settings.UPLOAD_DIR) / "images" / "services" / str(center.id)
+    directory.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid4().hex}{suffix}"
+    file_path = directory / stored_name
+    file_path.write_bytes(content)
+    previous_url = service.photo_url
+    service.photo_url = f"/uploads/images/services/{center.id}/{stored_name}"
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        file_path.unlink(missing_ok=True)
+        raise
+    await db.refresh(service)
+    if previous_url != service.photo_url:
+        _remove_previous_image(previous_url)
+    return service
+
+
 async def list_working_hours(db: AsyncSession, user: User) -> dict[str, list[WorkingHour]]:
     """Return the center's seven configured working-hour rows."""
     center = await get_owned_center(db, user)
