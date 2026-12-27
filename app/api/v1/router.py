@@ -200,6 +200,28 @@ async def delete_pet(
     return Response(status_code=204)
 
 
+@router.post("/pets/{pet_id}/photo", response_model=PetOut)
+async def upload_pet_photo(
+    pet_id: int,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> Pet:
+    content = await file.read(settings.MAX_UPLOAD_SIZE + 1)
+    return await pet_service.upload_pet_photo(
+        db, user, pet_id, file.filename, file.content_type, content
+    )
+
+
+@router.delete("/pets/{pet_id}/photo", response_model=PetOut)
+async def delete_pet_photo(
+    pet_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("pet_owner")),
+) -> Pet:
+    return await pet_service.delete_pet_photo(db, user, pet_id)
+
+
 # RESERVATIONS
 @router.post("/reservations", response_model=ReservationOut, status_code=201)
 async def reserve(
