@@ -644,7 +644,7 @@ async def admin_delete_service(service_id: int, db: AsyncSession = Depends(get_d
 
 @router.get("/admin/pets", response_model=AdminPetPage)
 async def admin_list_pets(owner_id: int | None = None, species: str | None = None,
-                          is_deleted: bool = False,
+                          is_deleted: bool | None = None,
                           page: int = Query(default=1, ge=1),
                           limit: int = Query(default=12, ge=1, le=100),
                           db: AsyncSession = Depends(get_db),
@@ -676,6 +676,11 @@ async def admin_delete_pet(pet_id: int, db: AsyncSession = Depends(get_db),
                            user: User = Depends(require_role("system_admin"))):
     await admin_pet_service.delete_pet(db, pet_id)
     return Response(status_code=204)
+
+@router.post("/admin/pets/{pet_id}/activate", response_model=AdminPetOut)
+async def admin_activate_pet(pet_id: int, db: AsyncSession = Depends(get_db),
+                             user: User = Depends(require_role("system_admin"))):
+    return await admin_pet_service.activate_pet(db, pet_id)
 
 
 @router.get("/admin/reservations", response_model=AdminReservationPage)
