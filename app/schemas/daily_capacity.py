@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field, model_validator
 class DailyCapacityCreate(BaseModel):
     service_id: int = Field(gt=0)
     date: date
-    capacity: int = Field(ge=0)
+    capacity: int = Field(gt=0)
 
 class DailyCapacityPatch(BaseModel):
     capacity: int = Field(ge=0)
