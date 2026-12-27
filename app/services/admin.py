@@ -1,7 +1,7 @@
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from app.models import Center, User
+from app.models import Center, User, Service, WorkingHour
 from app.schemas.admin import RejectCenterIn
 from app.services.centers import center_card, center_out
 from app.services.common import notify
@@ -46,6 +46,7 @@ async def approve_center(db: AsyncSession, center_id: int) -> dict[str, str]:
     """Approve a center awaiting review and notify its owner."""
     center_result = await db.execute(
         select(Center)
+        .options(selectinload(Center.owner), selectinload(Center.documents))
         .where(Center.id == center_id)
         .with_for_update()
         .execution_options(populate_existing=True)
@@ -55,6 +56,38 @@ async def approve_center(db: AsyncSession, center_id: int) -> dict[str, str]:
         fail(404, "NOT_FOUND")
     if center.status != "pending_review":
         fail(409, "INVALID_STATUS")
+
+    owner = center.owner
+    required_center_fields = [
+        center.name, center.description, center.phone,
+        center.address_text, center.city,
+    ]
+    required_owner_fields = [
+        owner.full_name, owner.username, owner.email, owner.phone,
+    ]
+    working_day = (await db.execute(
+        select(WorkingHour.id).where(
+            WorkingHour.center_id == center.id,
+            WorkingHour.is_closed.is_(False),
+            WorkingHour.open_time < WorkingHour.close_time,
+        ).limit(1)
+    )).scalar_one_or_none()
+    active_service = (await db.execute(
+        select(Service.id).where(
+            Service.center_id == center.id,
+            Service.is_active.is_(True),
+        ).limit(1)
+    )).scalar_one_or_none()
+    uploaded_documents = {document.doc_type for document in center.documents}
+    if (
+        not all(value and value.strip() for value in required_center_fields)
+        or not all(value and value.strip() for value in required_owner_fields)
+        or working_day is None
+        or active_service is None
+        or not {"license", "identity"}.issubset(uploaded_documents)
+    ):
+        fail(409, "CENTER_INCOMPLETE")
+
     center.status = "approved"
     await notify(
         db, center.owner_id, "system", "مرکز تأیید شد", "مرکز شما تأیید شد"
