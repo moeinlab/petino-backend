@@ -49,6 +49,8 @@ def validate_document_content(
 async def delete_center_document(db: AsyncSession, user: User, document_id: int) -> None:
     """Delete one document belonging to the current center and its stored file."""
     center = await get_owned_center(db, user)
+    if center.status not in ("draft", "rejected"):
+        fail(409, "CENTER_DOCUMENTS_LOCKED")
     document = (await db.execute(
         select(Document).where(
             Document.id == document_id,
@@ -83,7 +85,9 @@ async def upload_center_document(
 ) -> dict[str, object]:
     """Validate and persist an uploaded center document."""
     center = await get_owned_center(db, user)
-    if not doc_type.strip():
+    if center.status not in ("draft", "rejected"):
+        fail(409, "CENTER_DOCUMENTS_LOCKED")
+    if doc_type.strip() not in {"license", "identity"}:
         fail(422, "VALIDATION_ERROR")
     suffix = validate_document_content(
         filename, content_type, content, settings.MAX_UPLOAD_SIZE
