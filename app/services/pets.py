@@ -12,7 +12,7 @@ from app.utils.errors import fail
 async def list_pets(db: AsyncSession, user: User) -> list[Pet]:
     """Return all pets owned by the current user."""
     result = await db.execute(
-        select(Pet).where(Pet.owner_id == user.id, Pet.is_deleted.is_(False)).order_by(Pet.id)
+        select(Pet).where(Pet.owner_id == user.id).order_by(Pet.id)
     )
     return list(result.scalars().all())
 
