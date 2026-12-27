@@ -97,7 +97,7 @@ class BoardingDaycareSchemaTests(unittest.TestCase):
         self.assertIn("start_date", Reservation.__table__.columns)
         self.assertIn("end_date", Reservation.__table__.columns)
         self.assertIn("payment_type", Reservation.__table__.columns)
-        self.assertEqual(Reservation.__table__.columns.payment_type.default.arg, "prepayment")
+        self.assertEqual(Reservation.__table__.columns.payment_type.default.arg, "full")
         self.assertTrue(Service.__table__.columns.duration_minutes.nullable)
         self.assertTrue(Service.__table__.columns.capacity_per_slot.nullable)
         self.assertIn("reserved_count", DailyCapacity.__table__.columns)
