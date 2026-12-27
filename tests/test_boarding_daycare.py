@@ -68,11 +68,11 @@ class BoardingDaycareSchemaTests(unittest.TestCase):
                 days_of_week=[7],
             )
 
-    def test_payment_type_is_limited_to_full_or_prepayment(self):
+    def test_only_full_payment_is_available_in_this_version(self):
+        self.assertEqual(PayIn().payment_type, "full")
         self.assertEqual(PayIn(payment_type="full").payment_type, "full")
-        self.assertEqual(PayIn(payment_type="prepayment").payment_type, "prepayment")
         with self.assertRaises(ValidationError):
-            PayIn(payment_type="partial")
+            PayIn(payment_type="prepayment")
 
     def test_date_reservation_requires_a_valid_range(self):
         start = date.today() + timedelta(days=2)
