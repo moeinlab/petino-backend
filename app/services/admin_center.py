@@ -19,7 +19,7 @@ async def _count(db, stmt) -> int:
 
 
 def _owner_dict(user: User, include_phone: bool = True):
-    result = {"id": user.id, "full_name": user.full_name, "username": user.username, "email": user.email}
+    result = {"id": user.id, "full_name": user.full_name, "username": user.username, "email": user.email, "photo_url": user.photo_url}
     if include_phone:
         result["phone"] = user.phone
     return result
@@ -36,13 +36,29 @@ def _center_dict(center: Center):
         "owner": _owner_dict(center.owner),
         "documents": list(center.documents),
         "working_hours": list(center.working_hours),
+        "services": [
+            {
+                "id": service.id,
+                "name": service.name,
+                "description": service.description,
+                "photo_url": service.photo_url,
+                "price": service.price,
+                "duration_minutes": service.duration_minutes,
+                "capacity_per_slot": service.capacity_per_slot,
+                "daily_capacity": service.daily_capacity,
+                "payment_methods": service.payment_methods,
+                "acceptance_conditions": service.acceptance_conditions,
+                "is_active": service.is_active,
+            }
+            for service in center.services
+        ],
     }
 
 
 async def _get_center(db: AsyncSession, center_id: int, lock: bool = False):
     stmt = select(Center).options(
         selectinload(Center.owner), selectinload(Center.documents),
-        selectinload(Center.working_hours),
+        selectinload(Center.working_hours), selectinload(Center.services),
     ).where(Center.id == center_id)
     if lock:
         stmt = stmt.with_for_update()
@@ -58,7 +74,7 @@ from app.schemas.admin import AdminCenterCreate, AdminCenterPatch
 async def list_centers(db: AsyncSession, name=None, city=None, center_type=None,
                        status=None, owner_id=None, page=1, limit=12):
     stmt = select(Center).options(selectinload(Center.owner), selectinload(Center.documents),
-                                  selectinload(Center.working_hours))
+                                  selectinload(Center.working_hours), selectinload(Center.services))
     if name:
         stmt = stmt.where(Center.name.ilike(f"%{name}%"))
     if city:
