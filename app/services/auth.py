@@ -111,6 +111,18 @@ async def patch_profile(
             fail(409, "EMAIL_TAKEN")
         values["email"] = email
 
+    if "username" in values and values["username"] is not None:
+        username = values["username"].strip()
+        existing = (await db.execute(
+            select(User).where(User.username == username, User.id != user.id)
+        )).scalar_one_or_none()
+        if existing is not None:
+            fail(409, "USERNAME_TAKEN")
+        values["username"] = username
+
+    if "phone" in values and values["phone"] is not None:
+        values["phone"] = values["phone"].strip() or None
+
     for key, value in values.items():
         setattr(user, key, value)
     try:
@@ -123,6 +135,12 @@ async def patch_profile(
             )).scalar_one_or_none()
             if duplicate_email is not None:
                 fail(409, "EMAIL_TAKEN")
+        if "username" in values:
+            duplicate_username = (await db.execute(
+                select(User).where(User.username == values["username"], User.id != user.id)
+            )).scalar_one_or_none()
+            if duplicate_username is not None:
+                fail(409, "USERNAME_TAKEN")
         raise
     await db.refresh(user)
     return user
