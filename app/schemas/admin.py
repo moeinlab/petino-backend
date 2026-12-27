@@ -85,6 +85,7 @@ class AdminOwnerOut(BaseModel):
     username: str
     email: str
     phone: str | None = None
+    photo_url: str | None = None
 
 
 class AdminCenterCreate(BaseModel):
@@ -234,6 +235,19 @@ class AdminPetPage(BaseModel):
     limit: int
 
 
+class AdminCenterServiceSummary(BaseModel):
+    id: int
+    name: str
+    description: str
+    photo_url: str | None = None
+    price: int
+    duration_minutes: int | None = None
+    capacity_per_slot: int | None = None
+    daily_capacity: int | None = None
+    payment_methods: list[str]
+    acceptance_conditions: str
+    is_active: bool
+
 class AdminCenterOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -252,6 +266,7 @@ class AdminCenterOut(BaseModel):
     owner: AdminOwnerOut
     documents: list[DocumentOut] = Field(default_factory=list)
     working_hours: list[WorkingHourOut] = Field(default_factory=list)
+    services: list[AdminCenterServiceSummary] = Field(default_factory=list)
 
 
 class AdminCenterPageFull(BaseModel):
