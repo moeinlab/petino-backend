@@ -63,7 +63,7 @@ class ReservationOut(BaseModel):
     slot_end: datetime | None = None
     start_date: date | None = None
     end_date: date | None = None
-    payment_type: Literal["full", "prepayment"] = "prepayment"
+    payment_type: Literal["full", "prepayment"] = "full"
     total_price: int
     prepayment_amount: int
     paid_amount: int | None
