@@ -305,6 +305,14 @@ async def patch_center(
     return center_service.center_out(center)
 
 
+@router.post("/center-admin/center/photo", response_model=CenterOut)
+async def upload_center_photo(file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+                              user: User = Depends(require_role("center_admin"))) -> dict[str, object]:
+    content = await file.read(settings.MAX_UPLOAD_SIZE + 1)
+    center = await center_admin_service.upload_center_photo(db, user, file.filename, file.content_type, content)
+    return center_service.center_out(center)
+
+
 @router.post("/center-admin/center/submit", response_model=StatusOut)
 async def submit_center(
     db: AsyncSession = Depends(get_db),
@@ -358,6 +366,16 @@ async def add_service(
     user: User = Depends(require_role("center_admin")),
 ) -> Service:
     return await center_admin_service.create_center_service(db, user, data)
+
+
+@router.post("/center-admin/services/{service_id}/photo", response_model=ServiceOut)
+async def upload_service_photo(service_id: int, file: UploadFile = File(...),
+                               db: AsyncSession = Depends(get_db),
+                               user: User = Depends(require_role("center_admin"))) -> Service:
+    content = await file.read(settings.MAX_UPLOAD_SIZE + 1)
+    return await center_admin_service.upload_service_photo(
+        db, user, service_id, file.filename, file.content_type, content
+    )
 
 
 @router.patch("/center-admin/services/{service_id}", response_model=ServiceOut)
