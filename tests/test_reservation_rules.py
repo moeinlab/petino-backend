@@ -12,9 +12,9 @@ os.environ.setdefault("JWT_SECRET", "test-secret-for-petino-unit-tests")
 from app.models import WorkingHour
 from app.utils.datetime import petino_weekday
 from app.services.reservations import (
-    calculate_refund,
     calculate_payment_amount,
     validate_slot_in_working_hours,
+    validate_cancellable_status,
 )
 
 
@@ -63,48 +63,19 @@ class ReservationRuleTests(unittest.TestCase):
     def test_prepayment_uses_configured_prepayment_amount(self) -> None:
         self.assertEqual(calculate_payment_amount(500000, 100000, "prepayment"), 100000)
 
-    def test_pending_payment_has_no_refund(self) -> None:
-        refund = calculate_refund(
-            "pending_payment",
-            200000,
-            datetime(2030, 1, 2, 9, 0),
-            datetime(2030, 1, 1, 9, 0),
-        )
-        self.assertEqual(refund, (0, 0))
+    def test_unpaid_reservation_can_be_cancelled(self) -> None:
+        validate_cancellable_status("pending_payment")
 
-    def test_full_payment_refund_is_based_on_the_full_paid_amount(self) -> None:
-        refund = calculate_refund(
-            "confirmed", 500000,
-            datetime(2030, 1, 2, 9, 0), datetime(2030, 1, 1, 9, 0),
-        )
-        self.assertEqual(refund, (400000, 80))
-
-    def test_confirmed_reservation_refund_is_eighty_percent_at_24_hours(self) -> None:
-        refund = calculate_refund(
-            "confirmed",
-            200000,
-            datetime(2030, 1, 2, 9, 0),
-            datetime(2030, 1, 1, 9, 0),
-        )
-        self.assertEqual(refund, (160000, 80))
-
-    def test_confirmed_reservation_refund_is_forty_percent_under_24_hours(self) -> None:
-        refund = calculate_refund(
-            "confirmed",
-            200000,
-            datetime(2030, 1, 2, 8, 59),
-            datetime(2030, 1, 1, 9, 0),
-        )
-        self.assertEqual(refund, (80000, 40))
-
-    def test_cannot_cancel_after_service_start(self) -> None:
+    def test_confirmed_reservation_cannot_be_cancelled(self) -> None:
         with self.assertRaises(HTTPException):
-            calculate_refund(
-                "confirmed",
-                200000,
-                datetime(2030, 1, 1, 8, 59),
-                datetime(2030, 1, 1, 9, 0),
-            )
+            validate_cancellable_status("confirmed")
+
+    def test_cancelled_or_expired_reservation_cannot_be_cancelled_again(self) -> None:
+        for status in ("cancelled", "expired", "completed", "refund_needed"):
+            with self.subTest(status=status):
+                with self.assertRaises(HTTPException):
+                    validate_cancellable_status(status)
+
 
 
 if __name__ == "__main__":
