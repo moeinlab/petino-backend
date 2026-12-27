@@ -126,7 +126,7 @@ async def create_reservation(
                 user_id=user.id, center_id=center.id, service_id=locked_service.id,
                 pet_id=pet.id, start_date=data.start_date, end_date=data.end_date,
                 slot_start=None, slot_end=None, status="pending_payment",
-                payment_type="full",
+                payment_type="prepayment",
                 total_price=total, prepayment_amount=prepayment,
                 hold_expires_at=now + timedelta(minutes=settings.HOLD_MINUTES),
             )
@@ -280,7 +280,7 @@ async def make_payment_link(
             fail(409, "HOLD_EXPIRED")
         if reservation.status != "pending_payment":
             fail(409, "INVALID_STATUS")
-        if payment_type != "full":
+        if payment_type not in ("full", "prepayment"):
             fail(422, "VALIDATION_ERROR")
         reservation.payment_type = payment_type
         if (
