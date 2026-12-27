@@ -245,6 +245,7 @@ async def submit_owned_center(db: AsyncSession, user: User) -> dict[str, str]:
         select(WorkingHour).where(
             WorkingHour.center_id == center.id,
             WorkingHour.is_closed.is_(False),
+            WorkingHour.open_time < WorkingHour.close_time,
         )
     )).scalars().first()
     service = (await db.execute(
@@ -257,11 +258,15 @@ async def submit_owned_center(db: AsyncSession, user: User) -> dict[str, str]:
         center.name, center.description, center.phone,
         center.address_text, center.city,
     ]
-    requires_working_hours = center.type != "boarding"
+    owner_profile = [user.full_name, user.username, user.email, user.phone]
+    required_documents = {"license", "identity"}
+    uploaded_documents = {document.doc_type for document in center.documents}
     if (
         not all(value and value.strip() for value in required)
-        or (requires_working_hours and hours is None)
+        or not all(value and value.strip() for value in owner_profile)
+        or hours is None
         or service is None
+        or not required_documents.issubset(uploaded_documents)
     ):
         fail(400, "INCOMPLETE_CENTER")
     center.status = "pending_review"
