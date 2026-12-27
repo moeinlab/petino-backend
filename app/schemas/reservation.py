@@ -26,7 +26,7 @@ class ReservationCancel(BaseModel):
     reason: str | None = None
 
 class PayIn(BaseModel):
-    payment_type: Literal["full"] = "full"
+    payment_type: Literal["full", "prepayment"] = "prepayment"
 
 class VerifyPaymentIn(BaseModel):
     gateway_token: str
