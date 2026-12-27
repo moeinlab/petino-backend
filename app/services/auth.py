@@ -1,7 +1,10 @@
+from pathlib import Path
+from uuid import uuid4
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -133,3 +136,59 @@ async def change_password(
         fail(401, "WRONG_OLD_PASSWORD")
     user.password_hash = hash_password(new_password)
     await db.commit()
+
+
+
+def _remove_profile_photo(photo_url: str | None) -> None:
+    if not photo_url or not photo_url.startswith("/uploads/images/profiles/"):
+        return
+    root = Path(settings.UPLOAD_DIR).resolve()
+    candidate = (root / photo_url.removeprefix("/uploads/")).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return
+    try:
+        candidate.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+async def upload_profile_photo(
+    db: AsyncSession,
+    user: User,
+    filename: str | None,
+    content_type: str | None,
+    content: bytes,
+) -> User:
+    from app.services.center_admin import validate_image_content
+
+    suffix = validate_image_content(filename, content_type, content, settings.MAX_UPLOAD_SIZE)
+    directory = Path(settings.UPLOAD_DIR) / "images" / "profiles" / str(user.id)
+    directory.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid4().hex}{suffix}"
+    file_path = directory / stored_name
+    file_path.write_bytes(content)
+    previous_url = user.photo_url
+    user.photo_url = f"/uploads/images/profiles/{user.id}/{stored_name}"
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        file_path.unlink(missing_ok=True)
+        raise
+    await db.refresh(user)
+    if previous_url != user.photo_url:
+        _remove_profile_photo(previous_url)
+    return user
+
+
+async def delete_profile_photo(db: AsyncSession, user: User) -> User:
+    previous_url = user.photo_url
+    if not previous_url:
+        return user
+    user.photo_url = None
+    await db.commit()
+    await db.refresh(user)
+    _remove_profile_photo(previous_url)
+    return user
