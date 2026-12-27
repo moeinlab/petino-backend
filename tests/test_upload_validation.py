@@ -28,11 +28,11 @@ class UploadValidationTests(unittest.TestCase):
 
     def test_accepts_jpeg_png_and_webp_images(self) -> None:
         self.assertEqual(
-            validate_image_content("center.jpg", "image/jpeg", b"\\xff\\xd8\\xffdata", 100),
+            validate_image_content("center.jpg", "image/jpeg", b"\xff\xd8\xffdata", 100),
             ".jpg",
         )
         self.assertEqual(
-            validate_image_content("service.png", "image/png", b"\\x89PNG\\r\\n\\x1a\\ndata", 100),
+            validate_image_content("service.png", "image/png", b"\x89PNG\r\n\x1a\ndata", 100),
             ".png",
         )
         self.assertEqual(
@@ -44,7 +44,7 @@ class UploadValidationTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             validate_image_content("image.gif", "image/gif", b"GIF89a", 100)
         with self.assertRaises(HTTPException):
-            validate_image_content("image.jpg", "image/png", b"\\xff\\xd8\\xffdata", 100)
+            validate_image_content("image.jpg", "image/png", b"\xff\xd8\xffdata", 100)
         with self.assertRaises(HTTPException):
             validate_image_content("image.png", "image/png", b"not-a-png", 100)
 
@@ -52,7 +52,7 @@ class UploadValidationTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             validate_image_content("image.jpg", "image/jpeg", b"", 100)
         with self.assertRaises(HTTPException):
-            validate_image_content("image.jpg", "image/jpeg", b"\\xff\\xd8\\xffdata", 4)
+            validate_image_content("image.jpg", "image/jpeg", b"\xff\xd8\xffdata", 4)
 
     def test_rejects_mismatched_mime_type_and_file_signature(self) -> None:
         with self.assertRaises(HTTPException):
