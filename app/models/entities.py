@@ -82,6 +82,7 @@ class Service(Base):
     center_id: Mapped[int] = mapped_column(ForeignKey("centers.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(160))
     description: Mapped[str] = mapped_column(Text)
+    photo_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     price: Mapped[int] = mapped_column(Integer)
     duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     capacity_per_slot: Mapped[int | None] = mapped_column(Integer, nullable=True, default=1)
