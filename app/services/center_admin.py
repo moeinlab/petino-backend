@@ -170,6 +170,39 @@ async def upload_service_photo(db: AsyncSession, user: User, service_id: int, fi
     return service
 
 
+async def delete_center_photo(db: AsyncSession, user: User) -> Center:
+    """Remove the current center's profile image without deleting the center."""
+    center = await get_owned_center(db, user)
+    previous_url = center.photo_url
+    if not previous_url:
+        return center
+    center.photo_url = None
+    await db.commit()
+    await db.refresh(center)
+    _remove_previous_image(previous_url)
+    return center
+
+
+async def delete_service_photo(db: AsyncSession, user: User, service_id: int) -> Service:
+    """Remove a service image after verifying it belongs to the current center."""
+    center = await get_owned_center(db, user)
+    service = (
+        await db.execute(
+            select(Service).where(Service.id == service_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if service is None or service.center_id != center.id:
+        fail(404, "SERVICE_NOT_FOUND")
+    previous_url = service.photo_url
+    if not previous_url:
+        return service
+    service.photo_url = None
+    await db.commit()
+    await db.refresh(service)
+    _remove_previous_image(previous_url)
+    return service
+
+
 async def list_working_hours(db: AsyncSession, user: User) -> dict[str, list[WorkingHour]]:
     """Return the center's seven configured working-hour rows."""
     center = await get_owned_center(db, user)
