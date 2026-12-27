@@ -54,9 +54,11 @@ class RefreshOut(BaseModel):
 
 class ProfilePatch(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=100)
+    username: str | None = Field(default=None, min_length=3, max_length=30, pattern=r"^[a-zA-Z0-9_]+$")
     email: EmailStr | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=20)
 
-    @field_validator("full_name", "email", mode="before")
+    @field_validator("full_name", "username", "email", mode="before")
     @classmethod
     def supplied_values_cannot_be_null(cls, value: object) -> object:
         if value is None:
