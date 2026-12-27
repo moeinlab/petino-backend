@@ -9,21 +9,27 @@ from app.main import health
 
 class _ConnectionContext:
     def __init__(self, execute_error: Exception | None = None) -> None:
-        self.connection = self
-        self.execute_error = execute_error
         self.execute = AsyncMock(side_effect=execute_error)
 
     async def __aenter__(self):
-        return self.connection
+        return self
 
     async def __aexit__(self, exc_type, exc, traceback):
         return False
 
 
+class _FakeEngine:
+    def __init__(self, connection_context: _ConnectionContext) -> None:
+        self.connection_context = connection_context
+
+    def connect(self) -> _ConnectionContext:
+        return self.connection_context
+
+
 class HealthCheckTests(unittest.IsolatedAsyncioTestCase):
     async def test_health_returns_ok_when_database_is_available(self) -> None:
         connection_context = _ConnectionContext()
-        with patch("app.main.engine.connect", return_value=connection_context):
+        with patch("app.main.engine", _FakeEngine(connection_context)):
             result = await health()
 
         self.assertEqual(result, {"status": "ok", "database": "ok"})
@@ -33,7 +39,7 @@ class HealthCheckTests(unittest.IsolatedAsyncioTestCase):
         connection_context = _ConnectionContext(
             execute_error=SQLAlchemyError("database unavailable")
         )
-        with patch("app.main.engine.connect", return_value=connection_context):
+        with patch("app.main.engine", _FakeEngine(connection_context)):
             with self.assertRaises(HTTPException) as raised:
                 await health()
 
