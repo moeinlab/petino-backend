@@ -140,7 +140,7 @@ class Reservation(Base):
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="pending_payment", index=True)
-    payment_type: Mapped[str] = mapped_column(String(20), default="prepayment", server_default="prepayment")
+    payment_type: Mapped[str] = mapped_column(String(20), default="full", server_default="full")
     total_price: Mapped[int] = mapped_column(Integer)
     prepayment_amount: Mapped[int] = mapped_column(Integer)
     paid_amount: Mapped[int | None] = mapped_column(Integer, nullable=True)
