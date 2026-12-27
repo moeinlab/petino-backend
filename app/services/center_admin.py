@@ -46,6 +46,33 @@ def validate_document_content(
     return suffix
 
 
+async def delete_center_document(db: AsyncSession, user: User, document_id: int) -> None:
+    """Delete one document belonging to the current center and its stored file."""
+    center = await get_owned_center(db, user)
+    document = (await db.execute(
+        select(Document).where(
+            Document.id == document_id,
+            Document.center_id == center.id,
+        ).with_for_update()
+    )).scalar_one_or_none()
+    if document is None:
+        fail(404, "DOCUMENT_NOT_FOUND")
+
+    file_url = document.file_url
+    await db.delete(document)
+    await db.commit()
+
+    expected_prefix = f"/uploads/documents/{center.id}/"
+    if file_url.startswith(expected_prefix):
+        root = Path(settings.UPLOAD_DIR).resolve()
+        directory = (root / "documents" / str(center.id)).resolve()
+        candidate = (root / file_url.removeprefix("/uploads/")).resolve()
+        try:
+            candidate.relative_to(directory)
+            candidate.unlink(missing_ok=True)
+        except (ValueError, OSError):
+            pass
+
 async def upload_center_document(
     db: AsyncSession,
     user: User,
