@@ -370,7 +370,7 @@ async def cancel_reservation(
     reservation_id: int,
     reason: str | None,
 ) -> tuple[int, int]:
-    """Cancel an eligible reservation and calculate its mock refund."""
+    """Cancel an unpaid reservation and release its held capacity."""
     async with db.begin():
         reservation = await db.get(
             Reservation, reservation_id, with_for_update=True
