@@ -188,7 +188,7 @@ async def create_reservation(
                 slot_start=start,
                 slot_end=end,
                 status="pending_payment",
-                payment_type="full",
+                payment_type="prepayment",
                 total_price=total,
                 prepayment_amount=prepayment,
                 hold_expires_at=now + timedelta(minutes=settings.HOLD_MINUTES),
