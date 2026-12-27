@@ -39,6 +39,8 @@ class UserOut(ORMModel):
     email: EmailStr
     role: Role
     center_type: CenterType | None
+    phone: str | None = None
+    photo_url: str | None = None
 
 class TokenOut(BaseModel):
     access_token: str
