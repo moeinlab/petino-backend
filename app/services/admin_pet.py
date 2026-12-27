@@ -64,7 +64,7 @@ def _pet_dict(pet: Pet):
     }
 
 
-async def list_pets(db: AsyncSession, owner_id=None, species=None, is_deleted=False,
+async def list_pets(db: AsyncSession, owner_id=None, species=None, is_deleted=None,
                     page=1, limit=12):
     stmt = select(Pet).options(selectinload(Pet.owner))
     if owner_id is not None:
@@ -124,3 +124,14 @@ async def delete_pet(db: AsyncSession, pet_id: int):
         fail(409, "PET_HAS_ACTIVE_RESERVATION")
     pet.is_deleted = True
     await db.commit()
+
+async def activate_pet(db: AsyncSession, pet_id: int):
+    pet = (await db.execute(select(Pet).where(Pet.id == pet_id)
+                            .with_for_update())).scalar_one_or_none()
+    if pet is None:
+        fail(404, "NOT_FOUND")
+    if not pet.is_deleted:
+        fail(409, "PET_ALREADY_ACTIVE")
+    pet.is_deleted = False
+    await db.commit()
+    return await get_pet(db, pet_id)
