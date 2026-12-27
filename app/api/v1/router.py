@@ -385,6 +385,15 @@ async def upload_document(
     )
 
 
+@router.delete("/center-admin/center/documents/{document_id}", status_code=204)
+async def delete_center_document(
+    document_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("center_admin")),
+) -> Response:
+    await center_admin_service.delete_center_document(db, user, document_id)
+    return Response(status_code=204)
+
 @router.get("/center-admin/working-hours", response_model=WorkingHoursOut)
 async def get_working_hours(
     db: AsyncSession = Depends(get_db),
