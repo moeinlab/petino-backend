@@ -61,22 +61,12 @@ def calculate_payment_amount(
     fail(422, "VALIDATION_ERROR")
 
 
-def calculate_refund(
-    status: str,
-    paid_amount: int,
-    slot_start: datetime,
-    now: datetime,
-) -> tuple[int, int]:
-    """Return mock refund amount and percentage for a reservation cancellation."""
-    if status == "pending_payment":
-        return 0, 0
-    if status != "confirmed":
+def validate_cancellable_status(status: str) -> None:
+    """Only unpaid reservation holds can be cancelled by their owner."""
+    if status == "confirmed":
+        fail(409, "CANNOT_CANCEL_AFTER_PAYMENT")
+    if status != "pending_payment":
         fail(409, "INVALID_STATUS")
-    if slot_start <= now:
-        fail(409, "CANNOT_CANCEL_AFTER_START")
-    hours_until = (slot_start - now).total_seconds() / 3600
-    percentage = 80 if hours_until >= 24 else 40
-    return round(paid_amount * percentage / 100), percentage
 
 
 async def create_reservation(
@@ -136,6 +126,7 @@ async def create_reservation(
                 user_id=user.id, center_id=center.id, service_id=locked_service.id,
                 pet_id=pet.id, start_date=data.start_date, end_date=data.end_date,
                 slot_start=None, slot_end=None, status="pending_payment",
+                payment_type="full",
                 total_price=total, prepayment_amount=prepayment,
                 hold_expires_at=now + timedelta(minutes=settings.HOLD_MINUTES),
             )
@@ -197,6 +188,7 @@ async def create_reservation(
                 slot_start=start,
                 slot_end=end,
                 status="pending_payment",
+                payment_type="full",
                 total_price=total,
                 prepayment_amount=prepayment,
                 hold_expires_at=now + timedelta(minutes=settings.HOLD_MINUTES),
@@ -288,7 +280,7 @@ async def make_payment_link(
             fail(409, "HOLD_EXPIRED")
         if reservation.status != "pending_payment":
             fail(409, "INVALID_STATUS")
-        if payment_type not in ("full", "prepayment"):
+        if payment_type != "full":
             fail(422, "VALIDATION_ERROR")
         reservation.payment_type = payment_type
         if (
@@ -387,18 +379,22 @@ async def cancel_reservation(
             fail(404, "NOT_FOUND")
         if reservation.user_id != user.id:
             fail(403, "FORBIDDEN")
-        if reservation.status not in ("pending_payment", "confirmed"):
-            fail(409, "INVALID_STATUS")
-        if reservation.start_date is not None:
-            fail(409, "CANNOT_CANCEL_BOARDING_RESERVATION")
+        validate_cancellable_status(reservation.status)
 
-        refund, percentage = calculate_refund(
-            reservation.status,
-            reservation.paid_amount or reservation.prepayment_amount,
-            reservation.slot_start,
-            now_local_naive(),
-        )
+        # Boarding holds reserve one unit on every date in [start_date, end_date).
+        # Release those units when an unpaid reservation is cancelled.
+        if reservation.start_date is not None and reservation.end_date is not None:
+            capacities = (await db.execute(
+                select(DailyCapacity).where(
+                    DailyCapacity.service_id == reservation.service_id,
+                    DailyCapacity.date >= reservation.start_date,
+                    DailyCapacity.date < reservation.end_date,
+                ).order_by(DailyCapacity.date).with_for_update()
+            )).scalars().all()
+            for capacity in capacities:
+                capacity.reserved_count = max(0, capacity.reserved_count - 1)
 
+        refund, percentage = 0, 0
         reservation.status = "cancelled"
         reservation.cancel_reason = reason
         await notify(
