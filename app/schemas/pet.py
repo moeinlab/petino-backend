@@ -52,6 +52,7 @@ class PetOut(BaseModel):
     weight_kg: float | None
     photo_url: str | None
     notes: str | None
+    is_deleted: bool = False
 
 
 class PetList(BaseModel):
