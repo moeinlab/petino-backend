@@ -97,6 +97,26 @@ async def patch_me(
     return await auth_service.patch_profile(db, user, data)
 
 
+@router.post("/auth/me/photo", response_model=UserOut)
+async def upload_profile_photo(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> User:
+    content = await file.read(settings.MAX_UPLOAD_SIZE + 1)
+    return await auth_service.upload_profile_photo(
+        db, user, file.filename, file.content_type, content
+    )
+
+
+@router.delete("/auth/me/photo", response_model=UserOut)
+async def delete_profile_photo(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> User:
+    return await auth_service.delete_profile_photo(db, user)
+
+
 @router.post("/auth/change-password", status_code=204)
 async def change_password(
     data: ChangePasswordIn,
