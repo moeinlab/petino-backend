@@ -160,6 +160,7 @@ class PublicServiceOut(BaseModel):
     center_id: int
     name: str
     description: str
+    photo_url: str | None = None
     price: int
     duration_minutes: int | None = None
     capacity_per_slot: int | None = None
